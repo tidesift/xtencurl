@@ -1,0 +1,28 @@
+[package]
+name = "xtencurl-proto"
+version = "0.0.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/xtencurl-proto"
+description = "Transport-blind Sans-I/O protocol layer for Extended (XTEN)"
+keywords = ["extended", "xten", "dex", "sans-io", "protocol"]
+categories = ["api-bindings", "network-programming", "no-std"]
+
+[features]
+default = ["std"]
+alloc = ["xtencurl-types/alloc"]
+std = ["xtencurl-types/std"]
+serde = ["xtencurl-types/serde"]
+strict-serde = ["serde", "xtencurl-types/strict-serde"]
+
+[dependencies]
+xtencurl-types.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

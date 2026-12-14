@@ -830,7 +830,10 @@ impl WsV2Response {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(
+  feature = "serde",
+  serde(rename_all = "camelCase", bound(deserialize = "T: Deserialize<'de>"))
+)]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct WsV2PushEnvelope<T> {
   /// Namespaced event type (for example, `"ORDERBOOKS.SNAPSHOT"`, `"ACCOUNT.ORDER"`).

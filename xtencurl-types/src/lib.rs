@@ -48,8 +48,8 @@ pub use decimal::Decimal;
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub use enums::{
   AccountStatus, AssetOperationStatus, AssetOperationType, DepositStatus, MarketStatus, MarketType,
-  OrderStatus, OrderStatusReason, ReferenceMarket, TradeType, TradingHours, TriggerPriceType,
-  WithdrawalStatus, WsOrderBookEventType, WsV1EventType, WsV2EventType,
+  OrderStatus, OrderStatusReason, OrderType, ReferenceMarket, TradeType, TradingHours,
+  TriggerPriceType, WithdrawalStatus, WsOrderBookEventType, WsV1EventType, WsV2EventType,
 };
 pub use enums::{
   ApiStatus, CandleInterval, CandleType, OpenInterestInterval, OrderPriceType, OrderSortBy,

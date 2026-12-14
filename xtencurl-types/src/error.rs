@@ -392,7 +392,10 @@ pub struct ApiError {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(
+  feature = "serde",
+  serde(rename_all = "camelCase", bound(deserialize = "T: Deserialize<'de>"))
+)]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct ApiResponse<T> {
   /// Envelope status (`"OK"` or `"ERROR"`).
@@ -522,7 +525,7 @@ pub enum EnvelopeError {
 }
 
 /// Error returned when parsing a [`Decimal`] fails.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 #[error("invalid decimal value: {0}")]
 pub struct ParseDecimalError(rust_decimal::Error);
 

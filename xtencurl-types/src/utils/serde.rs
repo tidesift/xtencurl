@@ -333,7 +333,7 @@ impl<E> BufferedDeserializer<E> {
   }
 }
 
-impl<'de, E: Error> IntoDeserializer<'de, E> for BufferedValue {
+impl<E: Error> IntoDeserializer<'_, E> for BufferedValue {
   type Deserializer = BufferedDeserializer<E>;
 
   #[inline]

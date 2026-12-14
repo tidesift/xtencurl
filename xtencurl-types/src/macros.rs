@@ -4,7 +4,7 @@ macro_rules! closed_str_enum_impls {
       type Error = $err;
 
       #[inline]
-      fn try_from(s: &str) -> Result<Self, Self::Error> {
+      fn try_from(s: &str) -> Result<Self, $err> {
         Self::from_str_inner(s)
       }
     }
@@ -15,7 +15,7 @@ macro_rules! closed_str_enum_impls {
       type Error = $err;
 
       #[inline]
-      fn try_from(s: smol_str::SmolStr) -> Result<Self, Self::Error> {
+      fn try_from(s: smol_str::SmolStr) -> Result<Self, $err> {
         Self::from_str_inner(s.as_str())
       }
     }
@@ -26,7 +26,7 @@ macro_rules! closed_str_enum_impls {
       type Error = $err;
 
       #[inline]
-      fn try_from(s: std::string::String) -> Result<Self, Self::Error> {
+      fn try_from(s: std::string::String) -> Result<Self, $err> {
         Self::from_str_inner(s.as_str())
       }
     }
@@ -35,7 +35,7 @@ macro_rules! closed_str_enum_impls {
       type Err = $err;
 
       #[inline]
-      fn from_str(s: &str) -> Result<Self, Self::Err> {
+      fn from_str(s: &str) -> Result<Self, $err> {
         Self::from_str_inner(s)
       }
     }

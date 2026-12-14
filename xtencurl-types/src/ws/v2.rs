@@ -337,6 +337,41 @@ const _: () = {
     ser::SerializeMap,
   };
 
+  use crate::utils::serde::BufferedValue;
+
+  const SUBSCRIBE_SCOPES: &[&str] = &[
+    "orderbooks",
+    "trades",
+    "funding-rates",
+    "prices",
+    "candles",
+    "account",
+  ];
+
+  enum ParsedSelector {
+    Orderbooks(WsV2OrderbooksSelector),
+    Trades(WsV2MarketSelector),
+    FundingRates(WsV2MarketSelector),
+    Prices(WsV2PricesSelector),
+    Candles(WsV2CandlesSelector),
+    Account(WsV2AccountSelector),
+  }
+
+  fn decode_buffered_selector<E: DeError>(
+    scope: &str,
+    raw: BufferedValue,
+  ) -> Result<ParsedSelector, E> {
+    match scope {
+      "orderbooks" => Ok(ParsedSelector::Orderbooks(raw.deserialize_into()?)),
+      "trades" => Ok(ParsedSelector::Trades(raw.deserialize_into()?)),
+      "funding-rates" => Ok(ParsedSelector::FundingRates(raw.deserialize_into()?)),
+      "prices" => Ok(ParsedSelector::Prices(raw.deserialize_into()?)),
+      "candles" => Ok(ParsedSelector::Candles(raw.deserialize_into()?)),
+      "account" => Ok(ParsedSelector::Account(raw.deserialize_into()?)),
+      other => Err(E::unknown_variant(other, SUBSCRIBE_SCOPES)),
+    }
+  }
+
   impl Serialize for WsV2SubscribeParams {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
       let len = if self.is_account() { 3 } else { 2 };
@@ -361,15 +396,6 @@ const _: () = {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
       struct SubscribeParamsVisitor;
 
-      enum ParsedSelector {
-        Orderbooks(WsV2OrderbooksSelector),
-        Trades(WsV2MarketSelector),
-        FundingRates(WsV2MarketSelector),
-        Prices(WsV2PricesSelector),
-        Candles(WsV2CandlesSelector),
-        Account(WsV2AccountSelector),
-      }
-
       impl<'de> Visitor<'de> for SubscribeParamsVisitor {
         type Value = WsV2SubscribeParams;
 
@@ -380,6 +406,7 @@ const _: () = {
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
           let mut scope: Option<SmolStr> = None;
           let mut selector: Option<ParsedSelector> = None;
+          let mut raw_selector: Option<BufferedValue> = None;
           let mut api_key: Option<SmolStr> = None;
 
           while let Some(key) = map.next_key::<SmolStr>()? {
@@ -391,36 +418,25 @@ const _: () = {
                 scope = Some(map.next_value()?);
               }
               "selector" => {
-                let Some(ref sc) = scope else {
-                  return Err(A::Error::custom(
-                    "expected `scope` field before `selector` in WS v2 subscribe params",
-                  ));
-                };
-                if selector.is_some() {
+                if selector.is_some() || raw_selector.is_some() {
                   return Err(A::Error::duplicate_field("selector"));
                 }
-                let parsed = match sc.as_str() {
-                  "orderbooks" => ParsedSelector::Orderbooks(map.next_value()?),
-                  "trades" => ParsedSelector::Trades(map.next_value()?),
-                  "funding-rates" => ParsedSelector::FundingRates(map.next_value()?),
-                  "prices" => ParsedSelector::Prices(map.next_value()?),
-                  "candles" => ParsedSelector::Candles(map.next_value()?),
-                  "account" => ParsedSelector::Account(map.next_value()?),
-                  other => {
-                    return Err(A::Error::unknown_variant(
-                      other,
-                      &[
-                        "orderbooks",
-                        "trades",
-                        "funding-rates",
-                        "prices",
-                        "candles",
-                        "account",
-                      ],
-                    ));
-                  }
-                };
-                selector = Some(parsed);
+                if let Some(ref sc) = scope {
+                  let parsed = match sc.as_str() {
+                    "orderbooks" => ParsedSelector::Orderbooks(map.next_value()?),
+                    "trades" => ParsedSelector::Trades(map.next_value()?),
+                    "funding-rates" => ParsedSelector::FundingRates(map.next_value()?),
+                    "prices" => ParsedSelector::Prices(map.next_value()?),
+                    "candles" => ParsedSelector::Candles(map.next_value()?),
+                    "account" => ParsedSelector::Account(map.next_value()?),
+                    other => {
+                      return Err(A::Error::unknown_variant(other, SUBSCRIBE_SCOPES));
+                    }
+                  };
+                  selector = Some(parsed);
+                } else {
+                  raw_selector = Some(map.next_value()?);
+                }
               }
               "apiKey" => {
                 if api_key.is_some() {
@@ -443,8 +459,13 @@ const _: () = {
             }
           }
 
-          let _ = scope.ok_or_else(|| A::Error::missing_field("scope"))?;
-          let selector = selector.ok_or_else(|| A::Error::missing_field("selector"))?;
+          let scope = scope.ok_or_else(|| A::Error::missing_field("scope"))?;
+          let selector = match (selector, raw_selector) {
+            (Some(sel), None) => sel,
+            (None, Some(raw)) => decode_buffered_selector(scope.as_str(), raw)?,
+            (None, None) => return Err(A::Error::missing_field("selector")),
+            (Some(_), Some(_)) => unreachable!(),
+          };
           match selector {
             ParsedSelector::Account(s) => {
               let api_key = api_key.ok_or_else(|| A::Error::missing_field("apiKey"))?;
@@ -573,7 +594,25 @@ const _: () = {
     ser::SerializeMap,
   };
 
-  use crate::error::Empty;
+  use crate::{error::Empty, utils::serde::BufferedValue};
+
+  fn decode_buffered_request_params<E: DeError>(
+    method: WsV2Method,
+    raw: BufferedValue,
+  ) -> Result<WsV2RequestParams, E> {
+    match method {
+      WsV2Method::Subscribe => Ok(WsV2RequestParams::Subscribe(raw.deserialize_into()?)),
+      WsV2Method::Unsubscribe => Ok(WsV2RequestParams::Unsubscribe(raw.deserialize_into()?)),
+      WsV2Method::Ping => {
+        let _: Empty = raw.deserialize_into()?;
+        Ok(WsV2RequestParams::Ping)
+      }
+      WsV2Method::ListSubscriptions => {
+        let _: Empty = raw.deserialize_into()?;
+        Ok(WsV2RequestParams::ListSubscriptions)
+      }
+    }
+  }
 
   impl Serialize for WsV2Request {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -610,6 +649,7 @@ const _: () = {
           let mut id: Option<WsV2RpcId> = None;
           let mut method: Option<WsV2Method> = None;
           let mut params: Option<WsV2RequestParams> = None;
+          let mut raw_params: Option<BufferedValue> = None;
 
           while let Some(key) = map.next_key::<SmolStr>()? {
             match key.as_str() {
@@ -638,27 +678,26 @@ const _: () = {
                 method = Some(map.next_value()?);
               }
               "params" => {
-                let Some(m) = method else {
-                  return Err(A::Error::custom(
-                    "expected `method` field before `params` in WS v2 request",
-                  ));
-                };
-                if params.is_some() {
+                if params.is_some() || raw_params.is_some() {
                   return Err(A::Error::duplicate_field("params"));
                 }
-                let parsed = match m {
-                  WsV2Method::Subscribe => WsV2RequestParams::Subscribe(map.next_value()?),
-                  WsV2Method::Unsubscribe => WsV2RequestParams::Unsubscribe(map.next_value()?),
-                  WsV2Method::Ping => {
-                    let _: Empty = map.next_value()?;
-                    WsV2RequestParams::Ping
-                  }
-                  WsV2Method::ListSubscriptions => {
-                    let _: Empty = map.next_value()?;
-                    WsV2RequestParams::ListSubscriptions
-                  }
-                };
-                params = Some(parsed);
+                if let Some(m) = method {
+                  let parsed = match m {
+                    WsV2Method::Subscribe => WsV2RequestParams::Subscribe(map.next_value()?),
+                    WsV2Method::Unsubscribe => WsV2RequestParams::Unsubscribe(map.next_value()?),
+                    WsV2Method::Ping => {
+                      let _: Empty = map.next_value()?;
+                      WsV2RequestParams::Ping
+                    }
+                    WsV2Method::ListSubscriptions => {
+                      let _: Empty = map.next_value()?;
+                      WsV2RequestParams::ListSubscriptions
+                    }
+                  };
+                  params = Some(parsed);
+                } else {
+                  raw_params = Some(map.next_value()?);
+                }
               }
               unknown => {
                 #[cfg(feature = "strict-serde")]
@@ -678,13 +717,15 @@ const _: () = {
           let _ = jsonrpc.ok_or_else(|| A::Error::missing_field("jsonrpc"))?;
           let id = id.ok_or_else(|| A::Error::missing_field("id"))?;
           let method = method.ok_or_else(|| A::Error::missing_field("method"))?;
-          let params = match (method, params) {
-            (WsV2Method::Ping, None) => WsV2RequestParams::Ping,
-            (WsV2Method::ListSubscriptions, None) => WsV2RequestParams::ListSubscriptions,
-            (_, Some(p)) => p,
-            (WsV2Method::Subscribe | WsV2Method::Unsubscribe, None) => {
+          let params = match (method, params, raw_params) {
+            (WsV2Method::Ping, None, None) => WsV2RequestParams::Ping,
+            (WsV2Method::ListSubscriptions, None, None) => WsV2RequestParams::ListSubscriptions,
+            (_, Some(p), None) => p,
+            (m, None, Some(raw)) => decode_buffered_request_params(m, raw)?,
+            (WsV2Method::Subscribe | WsV2Method::Unsubscribe, None, None) => {
               return Err(A::Error::missing_field("params"));
             }
+            (_, Some(_), Some(_)) => unreachable!(),
           };
 
           Ok(WsV2Request { id, params })
@@ -908,6 +949,40 @@ const _: () = {
     ser::SerializeMap,
   };
 
+  use crate::utils::serde::BufferedValue;
+
+  const ACCOUNT_V2_VARIANTS: &[&str] = &[
+    "ACCOUNT.POSITION",
+    "ACCOUNT.ORDER",
+    "ACCOUNT.TRADE",
+    "ACCOUNT.BALANCE",
+    "ACCOUNT.SPOT_BALANCE",
+    "ACCOUNT.DEPOSIT",
+    "ACCOUNT.WITHDRAWAL",
+  ];
+
+  fn decode_buffered_account_payload<E: DeError>(
+    tag: &str,
+    raw: BufferedValue,
+  ) -> Result<WsV2AccountPayload, E> {
+    match tag {
+      "ACCOUNT.POSITION" => Ok(WsV2AccountPayload::Position(raw.deserialize_into()?)),
+      "ACCOUNT.ORDER" => Ok(WsV2AccountPayload::Order(raw.deserialize_into()?)),
+      "ACCOUNT.TRADE" => Ok(WsV2AccountPayload::Trade(raw.deserialize_into()?)),
+      "ACCOUNT.BALANCE" => Ok(WsV2AccountPayload::Balance(Box::new(
+        raw.deserialize_into()?,
+      ))),
+      "ACCOUNT.SPOT_BALANCE" => Ok(WsV2AccountPayload::SpotBalance(raw.deserialize_into()?)),
+      "ACCOUNT.DEPOSIT" => Ok(WsV2AccountPayload::Deposit(Box::new(
+        raw.deserialize_into()?,
+      ))),
+      "ACCOUNT.WITHDRAWAL" => Ok(WsV2AccountPayload::Withdrawal(Box::new(
+        raw.deserialize_into()?,
+      ))),
+      other => Err(E::unknown_variant(other, ACCOUNT_V2_VARIANTS)),
+    }
+  }
+
   impl Serialize for WsV2AccountMessage {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
       let mut len = 6;
@@ -956,6 +1031,7 @@ const _: () = {
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
           let mut kind: Option<SmolStr> = None;
           let mut payload: Option<WsV2AccountPayload> = None;
+          let mut raw_data: Option<BufferedValue> = None;
           let mut is_snapshot: Option<bool> = None;
           let mut ts: Option<TimestampMs> = None;
           let mut seq: Option<u64> = None;
@@ -972,40 +1048,28 @@ const _: () = {
                 kind = Some(map.next_value()?);
               }
               "data" => {
-                let Some(ref tag) = kind else {
-                  return Err(A::Error::custom(
-                    "expected `type` field before `data` in WS v2 account message",
-                  ));
-                };
-                if payload.is_some() {
+                if payload.is_some() || raw_data.is_some() {
                   return Err(A::Error::duplicate_field("data"));
                 }
-                let parsed = match tag.as_str() {
-                  "ACCOUNT.POSITION" => WsV2AccountPayload::Position(map.next_value()?),
-                  "ACCOUNT.ORDER" => WsV2AccountPayload::Order(map.next_value()?),
-                  "ACCOUNT.TRADE" => WsV2AccountPayload::Trade(map.next_value()?),
-                  "ACCOUNT.BALANCE" => WsV2AccountPayload::Balance(Box::new(map.next_value()?)),
-                  "ACCOUNT.SPOT_BALANCE" => WsV2AccountPayload::SpotBalance(map.next_value()?),
-                  "ACCOUNT.DEPOSIT" => WsV2AccountPayload::Deposit(Box::new(map.next_value()?)),
-                  "ACCOUNT.WITHDRAWAL" => {
-                    WsV2AccountPayload::Withdrawal(Box::new(map.next_value()?))
-                  }
-                  other => {
-                    return Err(A::Error::unknown_variant(
-                      other,
-                      &[
-                        "ACCOUNT.POSITION",
-                        "ACCOUNT.ORDER",
-                        "ACCOUNT.TRADE",
-                        "ACCOUNT.BALANCE",
-                        "ACCOUNT.SPOT_BALANCE",
-                        "ACCOUNT.DEPOSIT",
-                        "ACCOUNT.WITHDRAWAL",
-                      ],
-                    ));
-                  }
-                };
-                payload = Some(parsed);
+                if let Some(ref tag) = kind {
+                  let parsed = match tag.as_str() {
+                    "ACCOUNT.POSITION" => WsV2AccountPayload::Position(map.next_value()?),
+                    "ACCOUNT.ORDER" => WsV2AccountPayload::Order(map.next_value()?),
+                    "ACCOUNT.TRADE" => WsV2AccountPayload::Trade(map.next_value()?),
+                    "ACCOUNT.BALANCE" => WsV2AccountPayload::Balance(Box::new(map.next_value()?)),
+                    "ACCOUNT.SPOT_BALANCE" => WsV2AccountPayload::SpotBalance(map.next_value()?),
+                    "ACCOUNT.DEPOSIT" => WsV2AccountPayload::Deposit(Box::new(map.next_value()?)),
+                    "ACCOUNT.WITHDRAWAL" => {
+                      WsV2AccountPayload::Withdrawal(Box::new(map.next_value()?))
+                    }
+                    other => {
+                      return Err(A::Error::unknown_variant(other, ACCOUNT_V2_VARIANTS));
+                    }
+                  };
+                  payload = Some(parsed);
+                } else {
+                  raw_data = Some(map.next_value()?);
+                }
               }
               "isSnapshot" => {
                 if is_snapshot.is_some() {
@@ -1067,8 +1131,13 @@ const _: () = {
             }
           }
 
-          let _ = kind.ok_or_else(|| A::Error::missing_field("type"))?;
-          let payload = payload.ok_or_else(|| A::Error::missing_field("data"))?;
+          let kind = kind.ok_or_else(|| A::Error::missing_field("type"))?;
+          let payload = match (payload, raw_data) {
+            (Some(p), None) => p,
+            (None, Some(raw)) => decode_buffered_account_payload(kind.as_str(), raw)?,
+            (None, None) => return Err(A::Error::missing_field("data")),
+            (Some(_), Some(_)) => unreachable!(),
+          };
           let is_snapshot = is_snapshot.ok_or_else(|| A::Error::missing_field("isSnapshot"))?;
           let ts = ts.ok_or_else(|| A::Error::missing_field("ts"))?;
           let seq = seq.ok_or_else(|| A::Error::missing_field("seq"))?;

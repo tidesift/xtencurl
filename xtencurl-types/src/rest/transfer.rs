@@ -18,7 +18,19 @@ use crate::{
 
 /// SNIP-12 `TransferArgs` Stark settlement payload attached to [`TransferRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[view(
+  new(
+    const,
+    attrs(
+      inline,
+      allow(
+        clippy::too_many_arguments,
+        reason = "SNIP-12 TransferArgs settlement wire payload has 9 required fields"
+      )
+    )
+  ),
+  get(const, attrs(inline))
+)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]

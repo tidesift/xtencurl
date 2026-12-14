@@ -279,7 +279,7 @@ pub struct Pagination {
 ///
 /// Accepts `null`, `{}`, or unit on deserialization and serializes as `{}`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, View)]
-#[view(view = copy, skip)]
+#[view(view = copy)]
 pub struct Empty;
 
 #[cfg(feature = "serde")]
@@ -581,7 +581,7 @@ pub struct InvalidBuilderFeeError {
 /// Error returned when parsing or validating an EVM address string fails.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, Error, View)]
 #[error("invalid EVM address: expected 0x prefix followed by 40 hex digits")]
-#[view(view = copy, skip)]
+#[view(view = copy)]
 pub struct InvalidEvmAddressError;
 
 impl InvalidEvmAddressError {
@@ -595,7 +595,7 @@ impl InvalidEvmAddressError {
 /// Error returned when parsing or validating a Stark felt hexadecimal string fails.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, Error, View)]
 #[error("invalid Stark felt hex: expected 0x prefix followed by 1..=64 hex digits")]
-#[view(view = copy, skip)]
+#[view(view = copy)]
 pub struct InvalidStarkFeltError;
 
 impl InvalidStarkFeltError {

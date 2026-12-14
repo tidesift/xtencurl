@@ -387,6 +387,33 @@ const _: () = {
     ser::SerializeMap,
   };
 
+  use crate::utils::serde::BufferedValue;
+
+  const ACCOUNT_EVENT_VARIANTS: &[&str] = &[
+    "ORDER",
+    "TRADE",
+    "BALANCE",
+    "POSITION",
+    "SPOT_BALANCE",
+    "DEPOSIT",
+    "WITHDRAWAL",
+  ];
+
+  fn decode_buffered_event<E: DeError>(tag: &str, raw: BufferedValue) -> Result<WsAccountEvent, E> {
+    match tag {
+      "ORDER" => Ok(WsAccountEvent::Order(raw.deserialize_into()?)),
+      "TRADE" => Ok(WsAccountEvent::Trade(raw.deserialize_into()?)),
+      "BALANCE" => Ok(WsAccountEvent::Balance(Box::new(raw.deserialize_into()?))),
+      "POSITION" => Ok(WsAccountEvent::Position(raw.deserialize_into()?)),
+      "SPOT_BALANCE" => Ok(WsAccountEvent::SpotBalance(raw.deserialize_into()?)),
+      "DEPOSIT" => Ok(WsAccountEvent::Deposit(Box::new(raw.deserialize_into()?))),
+      "WITHDRAWAL" => Ok(WsAccountEvent::Withdrawal(Box::new(
+        raw.deserialize_into()?,
+      ))),
+      other => Err(E::unknown_variant(other, ACCOUNT_EVENT_VARIANTS)),
+    }
+  }
+
   impl Serialize for WsV1AccountMessage {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
       let mut len = 4;
@@ -433,6 +460,7 @@ const _: () = {
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
           let mut kind: Option<SmolStr> = None;
           let mut event: Option<WsAccountEvent> = None;
+          let mut raw_data: Option<BufferedValue> = None;
           let mut ts: Option<TimestampMs> = None;
           let mut seq: Option<u64> = None;
           let mut source_event_id: Option<Option<i64>> = None;
@@ -447,38 +475,26 @@ const _: () = {
                 kind = Some(map.next_value()?);
               }
               "data" => {
-                let Some(ref tag) = kind else {
-                  return Err(A::Error::custom(
-                    "expected `type` field before `data` in WS v1 account message",
-                  ));
-                };
-                if event.is_some() {
+                if event.is_some() || raw_data.is_some() {
                   return Err(A::Error::duplicate_field("data"));
                 }
-                let parsed = match tag.as_str() {
-                  "ORDER" => WsAccountEvent::Order(map.next_value()?),
-                  "TRADE" => WsAccountEvent::Trade(map.next_value()?),
-                  "BALANCE" => WsAccountEvent::Balance(Box::new(map.next_value()?)),
-                  "POSITION" => WsAccountEvent::Position(map.next_value()?),
-                  "SPOT_BALANCE" => WsAccountEvent::SpotBalance(map.next_value()?),
-                  "DEPOSIT" => WsAccountEvent::Deposit(Box::new(map.next_value()?)),
-                  "WITHDRAWAL" => WsAccountEvent::Withdrawal(Box::new(map.next_value()?)),
-                  other => {
-                    return Err(A::Error::unknown_variant(
-                      other,
-                      &[
-                        "ORDER",
-                        "TRADE",
-                        "BALANCE",
-                        "POSITION",
-                        "SPOT_BALANCE",
-                        "DEPOSIT",
-                        "WITHDRAWAL",
-                      ],
-                    ));
-                  }
-                };
-                event = Some(parsed);
+                if let Some(ref tag) = kind {
+                  let parsed = match tag.as_str() {
+                    "ORDER" => WsAccountEvent::Order(map.next_value()?),
+                    "TRADE" => WsAccountEvent::Trade(map.next_value()?),
+                    "BALANCE" => WsAccountEvent::Balance(Box::new(map.next_value()?)),
+                    "POSITION" => WsAccountEvent::Position(map.next_value()?),
+                    "SPOT_BALANCE" => WsAccountEvent::SpotBalance(map.next_value()?),
+                    "DEPOSIT" => WsAccountEvent::Deposit(Box::new(map.next_value()?)),
+                    "WITHDRAWAL" => WsAccountEvent::Withdrawal(Box::new(map.next_value()?)),
+                    other => {
+                      return Err(A::Error::unknown_variant(other, ACCOUNT_EVENT_VARIANTS));
+                    }
+                  };
+                  event = Some(parsed);
+                } else {
+                  raw_data = Some(map.next_value()?);
+                }
               }
               "ts" => {
                 if ts.is_some() {
@@ -519,8 +535,13 @@ const _: () = {
             }
           }
 
-          let _ = kind.ok_or_else(|| A::Error::missing_field("type"))?;
-          let event = event.ok_or_else(|| A::Error::missing_field("data"))?;
+          let kind = kind.ok_or_else(|| A::Error::missing_field("type"))?;
+          let event = match (event, raw_data) {
+            (Some(ev), None) => ev,
+            (None, Some(raw)) => decode_buffered_event(kind.as_str(), raw)?,
+            (None, None) => return Err(A::Error::missing_field("data")),
+            (Some(_), Some(_)) => unreachable!(),
+          };
           let ts = ts.ok_or_else(|| A::Error::missing_field("ts"))?;
           let seq = seq.ok_or_else(|| A::Error::missing_field("seq"))?;
 

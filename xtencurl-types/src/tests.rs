@@ -1323,4 +1323,158 @@ mod wire_serde_tests {
     #[cfg(not(feature = "strict-serde"))]
     assert!(extra_public_api_key.unwrap().is_trades());
   }
+
+  #[test]
+  fn ws_out_of_order_json_keys_and_from_value() {
+    // 1. WsV1AccountMessage with `data` before `type` and via serde_json::Value (alphabetical keys).
+    let v1_reversed = r#"{
+      "data": {
+        "id": "dep-rev",
+        "accountId": 42,
+        "asset": "USD",
+        "amount": "125.5",
+        "status": "PROCESSED",
+        "timestamp": 1797008400500
+      },
+      "seq": 9,
+      "ts": 1797008400501,
+      "type": "DEPOSIT"
+    }"#;
+    let v1_msg: WsV1AccountMessage = serde_json::from_str(v1_reversed).unwrap();
+    assert!(v1_msg.event().is_deposit());
+    assert_eq!(
+      v1_msg.event().unwrap_deposit_ref().status(),
+      &DepositStatus::Processed
+    );
+    let v1_val: serde_json::Value = serde_json::from_str(v1_reversed).unwrap();
+    let v1_from_val: WsV1AccountMessage = serde_json::from_value(v1_val).unwrap();
+    assert_eq!(v1_from_val, v1_msg);
+
+    // Duplicate `data` in reversed order must still be rejected.
+    let v1_dup_data = r#"{
+      "data": {"id":"1","accountId":42,"asset":"USD","amount":"1","status":"PROCESSED","timestamp":1},
+      "type": "DEPOSIT",
+      "data": {"id":"2","accountId":42,"asset":"USD","amount":"1","status":"PROCESSED","timestamp":1},
+      "ts": 1,
+      "seq": 1
+    }"#;
+    assert!(serde_json::from_str::<WsV1AccountMessage>(v1_dup_data).is_err());
+
+    // 2. WsV2SubscribeParams with `selector` before `scope` and `apiKey` before both.
+    let sub_reversed = r#"{
+      "apiKey": "secret-key",
+      "selector": { "account": 42 },
+      "scope": "account"
+    }"#;
+    let sub_acct: WsV2SubscribeParams = serde_json::from_str(sub_reversed).unwrap();
+    assert!(sub_acct.is_account());
+    assert_eq!(sub_acct.topic_id(), "account.42");
+
+    let sub_pub_reversed = r#"{
+      "selector": { "market": "BTC-USD", "depth": "1" },
+      "scope": "orderbooks"
+    }"#;
+    let sub_pub: WsV2SubscribeParams = serde_json::from_str(sub_pub_reversed).unwrap();
+    assert!(sub_pub.is_orderbooks());
+    assert_eq!(sub_pub.topic_id(), "orderbooks.1.BTC-USD");
+
+    // 3. WsV2Request with `params` before `method` (doubly reversed) and via serde_json::Value.
+    let req_reversed = r#"{
+      "params": {
+        "selector": { "market": "BTC-USD", "depth": "1" },
+        "scope": "orderbooks"
+      },
+      "id": 7,
+      "method": "subscribe",
+      "jsonrpc": "2.0"
+    }"#;
+    let req: WsV2Request = serde_json::from_str(req_reversed).unwrap();
+    assert_eq!(req.id(), WsV2RpcId::new(7));
+    assert_eq!(req.method(), WsV2Method::Subscribe);
+    let req_val: serde_json::Value = serde_json::from_str(req_reversed).unwrap();
+    let req_from_val: WsV2Request = serde_json::from_value(req_val).unwrap();
+    assert_eq!(req_from_val, req);
+
+    let ping_reversed = r#"{"params":{},"id":8,"method":"ping","jsonrpc":"2.0"}"#;
+    let ping: WsV2Request = serde_json::from_str(ping_reversed).unwrap();
+    assert_eq!(ping.method(), WsV2Method::Ping);
+
+    let ping_bad_params = r#"{"params":{"extra":1},"id":8,"method":"ping","jsonrpc":"2.0"}"#;
+    #[cfg(feature = "strict-serde")]
+    assert!(serde_json::from_str::<WsV2Request>(ping_bad_params).is_err());
+    #[cfg(not(feature = "strict-serde"))]
+    assert_eq!(
+      serde_json::from_str::<WsV2Request>(ping_bad_params)
+        .unwrap()
+        .method(),
+      WsV2Method::Ping
+    );
+
+    // 4. WsV2AccountMessage with `data` before `type` and via serde_json::Value.
+    let v2_reversed = r#"{
+      "data": {
+        "id": "wd-rev",
+        "accountId": 42,
+        "asset": "USD",
+        "amount": "250.0",
+        "fee": "0.5",
+        "status": "READY_FOR_CLAIM",
+        "timestamp": 1797008400700
+      },
+      "error": null,
+      "isSnapshot": false,
+      "seq": 1,
+      "subscription": "account.42",
+      "ts": 1797008400701,
+      "type": "ACCOUNT.WITHDRAWAL"
+    }"#;
+    let v2_msg: WsV2AccountMessage = serde_json::from_str(v2_reversed).unwrap();
+    assert_eq!(
+      v2_msg.payload().unwrap_withdrawal_ref().status(),
+      &WithdrawalStatus::ReadyForClaim
+    );
+    let v2_val: serde_json::Value = serde_json::from_str(v2_reversed).unwrap();
+    let v2_from_val: WsV2AccountMessage = serde_json::from_value(v2_val).unwrap();
+    assert_eq!(v2_from_val, v2_msg);
+
+    // Buffered inner map must preserve strict-serde unknown-field and duplicate-key checks.
+    let v2_extra_inner = r#"{
+      "data": {
+        "id": "wd-rev",
+        "accountId": 42,
+        "asset": "USD",
+        "amount": "250.0",
+        "status": "READY_FOR_CLAIM",
+        "timestamp": 1797008400700,
+        "unexpected": true
+      },
+      "isSnapshot": false,
+      "seq": 1,
+      "subscription": "account.42",
+      "ts": 1797008400701,
+      "type": "ACCOUNT.WITHDRAWAL"
+    }"#;
+    #[cfg(feature = "strict-serde")]
+    assert!(serde_json::from_str::<WsV2AccountMessage>(v2_extra_inner).is_err());
+    #[cfg(not(feature = "strict-serde"))]
+    assert!(serde_json::from_str::<WsV2AccountMessage>(v2_extra_inner).is_ok());
+
+    let v2_dup_inner = r#"{
+      "data": {
+        "id": "wd-1",
+        "id": "wd-2",
+        "accountId": 42,
+        "asset": "USD",
+        "amount": "250.0",
+        "status": "READY_FOR_CLAIM",
+        "timestamp": 1797008400700
+      },
+      "isSnapshot": false,
+      "seq": 1,
+      "subscription": "account.42",
+      "ts": 1797008400701,
+      "type": "ACCOUNT.WITHDRAWAL"
+    }"#;
+    assert!(serde_json::from_str::<WsV2AccountMessage>(v2_dup_inner).is_err());
+  }
 }

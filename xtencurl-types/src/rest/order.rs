@@ -182,7 +182,17 @@ pub struct CreateOrderRfq {
 /// When Builder Program fields (`builder_id`, `builder_fee`) are attached, `builder_fee` must be
 /// added to the base fee rate when computing the signed Stark settlement `fee_amount`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(attrs(inline)), with(attrs(inline)), get(const, attrs(inline)))]
+#[view(
+  new(attrs(
+    inline,
+    allow(
+      clippy::too_many_arguments,
+      reason = "Extended order placement wire payload has 11 required fields"
+    )
+  )),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]

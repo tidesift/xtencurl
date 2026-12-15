@@ -2,10 +2,10 @@
 
 use core::fmt;
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+use packvec::Utf8Bytes;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-#[cfg(any(feature = "std", feature = "alloc"))]
-use smol_str::SmolStr;
 use thiserror::Error;
 use vitrina::View;
 
@@ -376,14 +376,14 @@ pub struct ApiError {
   code: ErrorCode,
   /// Human-readable server error message.
   #[view(new(into), get(const = false))]
-  message: SmolStr,
+  message: Utf8Bytes,
   /// Optional server debug detail string.
   #[view(default, get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  debug_info: Option<SmolStr>,
+  debug_info: Option<Utf8Bytes>,
 }
 
 /// Uniform Extended REST response envelope (`{"status": "OK" | "ERROR", "data"?, "error"?, "pagination"?}`).

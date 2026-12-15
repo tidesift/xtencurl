@@ -4,8 +4,6 @@ use core::{fmt, str::FromStr};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-#[cfg(any(feature = "std", feature = "alloc"))]
-use smol_str::SmolStr;
 use vitrina::View;
 
 use crate::error::InvalidNonceError;
@@ -253,10 +251,10 @@ string_id_newtype!(
 impl StarkFeltHex {
   /// Validates and constructs a [`StarkFeltHex`] (`0x` followed by 1 to 64 ASCII hex digits).
   #[inline]
-  pub fn try_new(value: impl Into<SmolStr>) -> Result<Self, InvalidStarkFeltError> {
-    let s = value.into();
-    if Self::is_valid_str(s.as_str()) {
-      Ok(Self(s))
+  pub fn try_new(value: impl Into<Self>) -> Result<Self, InvalidStarkFeltError> {
+    let value = value.into();
+    if value.is_valid() {
+      Ok(value)
     } else {
       Err(InvalidStarkFeltError::new())
     }
@@ -288,10 +286,10 @@ string_id_newtype!(
 impl EvmAddress {
   /// Validates and constructs an [`EvmAddress`] (`0x` followed by exactly 40 ASCII hex digits).
   #[inline]
-  pub fn try_new(value: impl Into<SmolStr>) -> Result<Self, InvalidEvmAddressError> {
-    let s = value.into();
-    if Self::is_valid_str(s.as_str()) {
-      Ok(Self(s))
+  pub fn try_new(value: impl Into<Self>) -> Result<Self, InvalidEvmAddressError> {
+    let value = value.into();
+    if value.is_valid() {
+      Ok(value)
     } else {
       Err(InvalidEvmAddressError::new())
     }

@@ -1,12 +1,11 @@
 //! Public info, market data, asset, vault, and interest rate wire models.
 
+use packvec::{ThinVec, Utf8Bytes};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-use smol_str::SmolStr;
 use vitrina::View;
 
 use crate::{
-  PackVec,
   decimal::Decimal,
   enums::{MarketStatus, MarketType, ReferenceMarket, Side, TradeType, TradingHours},
   ids::{AssetId, AssetName, EvmAddress, MarketName, StarkFeltHex, TimestampMs, TradeId},
@@ -36,10 +35,10 @@ pub struct DeleverageLevel {
 pub struct DeleverageLevels {
   /// ADL thresholds for short positions.
   #[view(get(const = false))]
-  short_positions: PackVec<DeleverageLevel>,
+  short_positions: ThinVec<DeleverageLevel>,
   /// ADL thresholds for long positions.
   #[view(get(const = false))]
-  long_positions: PackVec<DeleverageLevel>,
+  long_positions: ThinVec<DeleverageLevel>,
 }
 
 /// Market-wide ticker, funding, open interest, and ADL statistics (`GET /api/v1/info/markets/{market}/stats`
@@ -149,7 +148,7 @@ pub struct TradingConfig {
   limit_price_floor: Decimal,
   /// Risk-factor margin tiers ordered by ascending `upper_bound`.
   #[view(get(const = false))]
-  risk_factor_config: PackVec<RiskFactorTier>,
+  risk_factor_config: ThinVec<RiskFactorTier>,
   /// Optional maximum funding rate bound.
   #[cfg_attr(
     feature = "serde",
@@ -202,7 +201,7 @@ pub struct L2Config {
   /// L2 settlement engine type (for example, `"STARKX"`).
   #[view(get(const = false))]
   #[cfg_attr(feature = "serde", serde(rename = "type"))]
-  config_type: SmolStr,
+  config_type: Utf8Bytes,
   /// Stark felt identifier of the collateral asset.
   collateral_id: StarkFeltHex,
   /// Fixed-point scaling factor for collateral quantities (for example, `1_000_000`).
@@ -232,14 +231,14 @@ pub struct Market {
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  ui_name: Option<SmolStr>,
+  ui_name: Option<Utf8Bytes>,
   /// Market category (for example, `"Crypto"`, `"TradFi"`, `"FX"`).
   #[view(get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  category: Option<SmolStr>,
+  category: Option<Utf8Bytes>,
   /// Base / synthetic asset symbol.
   asset_name: AssetName,
   /// Display decimal precision of the base asset.
@@ -340,7 +339,7 @@ pub struct Asset {
   /// L1 external identifier (empty string `""` on pure perpetual synthetic assets).
   #[view(get(const = false))]
   #[cfg_attr(feature = "serde", serde(rename = "l1Id", default))]
-  l1_id: SmolStr,
+  l1_id: Utf8Bytes,
   /// Optional L1 token scaling resolution.
   #[cfg_attr(
     feature = "serde",
@@ -400,10 +399,10 @@ pub struct OrderBookSnapshot {
   market: MarketName,
   /// Bid levels ordered best (highest) first.
   #[view(get(const = false))]
-  bid: PackVec<OrderBookLevel>,
+  bid: ThinVec<OrderBookLevel>,
   /// Ask levels ordered best (lowest) first.
   #[view(get(const = false))]
-  ask: PackVec<OrderBookLevel>,
+  ask: ThinVec<OrderBookLevel>,
 }
 
 impl OrderBookSnapshot {
@@ -531,7 +530,7 @@ pub struct OpenInterestPoint {
 pub struct SystemStatus {
   /// Exchange operational status string (for example, `"OPERATIONAL"` or `"OK"`).
   #[view(get(const = false))]
-  status: SmolStr,
+  status: Utf8Bytes,
   /// Optional server timestamp in Unix milliseconds.
   #[cfg_attr(
     feature = "serde",
@@ -588,13 +587,13 @@ pub struct ExchangeSettings {
 pub struct StarknetConfig {
   /// SNIP-12 domain name (`"Perpetuals"`).
   #[view(get(const = false))]
-  name: SmolStr,
+  name: Utf8Bytes,
   /// SNIP-12 domain version (`"v0"`).
   #[view(get(const = false))]
-  version: SmolStr,
+  version: Utf8Bytes,
   /// SNIP-12 chain identifier (`"SN_MAIN"` or `"SN_SEPOLIA"`).
   #[view(get(const = false))]
-  chain_id: SmolStr,
+  chain_id: Utf8Bytes,
   /// SNIP-12 revision (`1`).
   revision: u32,
   /// Optional settlement contract address.
@@ -730,7 +729,7 @@ pub struct InterestRateSnapshot {
   /// Curve points ordered by ascending utilization.
   #[view(get(const = false))]
   #[cfg_attr(feature = "serde", serde(default))]
-  points: PackVec<InterestRateCurvePoint>,
+  points: ThinVec<InterestRateCurvePoint>,
   /// Current pool utilization ratio, if provided.
   #[cfg_attr(
     feature = "serde",

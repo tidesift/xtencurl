@@ -25,9 +25,10 @@ identifier, timestamp, closed/open enumeration, error code, REST `/api/v1` reque
 and withdrawals), and WebSocket v1/v2 frame.
 
 The crate enforces `#![forbid(unsafe_code)]`, `#![deny(missing_docs)]`, supports `no_std` with
-independent `alloc` and `std` tiers, uses `packvec` (`PackVec<T>`) for compact reference-counted
-response slices, derives `const`-capable views via `vitrina::View`, and owns zero sockets, HTTP
-clients, async runtimes, or cryptographic signing dependencies.
+independent `alloc` and `std` tiers, uses `packvec` (`ThinVec<T>`, `Utf8Bytes`) for compact
+reference-counted response slices and inline-capable UTF-8 strings, derives `const`-capable views
+via `vitrina::View`, and owns zero sockets, HTTP clients, async runtimes, or cryptographic signing
+dependencies.
 
 ### Module layout
 
@@ -40,7 +41,7 @@ clients, async runtimes, or cryptographic signing dependencies.
 - `enums`: closed enums (`ApiStatus`, `Side`, `PositionSide`, `TimeInForce`,
   `SelfTradeProtectionLevel`, `OrderTpslType`, `TriggerDirection`, `OrderPriceType`, `OrderSortBy`,
   `CandleType`, `OpenInterestInterval`, `CandleInterval`, `WsV2BookDepth`, `WsV2PriceType`,
-  `WsV2CandleType`, `WsV2Method`) and `#[non_exhaustive]` open enums with `Other(SmolStr)`
+  `WsV2CandleType`, `WsV2Method`) and `#[non_exhaustive]` open enums with `Other(Utf8Bytes)`
   (`MarketType`, `MarketStatus`, `TradingHours`, `ReferenceMarket`, `OrderType`, `OrderStatus`,
   `OrderStatusReason`, `TriggerPriceType`, `TradeType`, `DepositStatus`, `WithdrawalStatus`,
   `AssetOperationType`, `AssetOperationStatus`, `AccountStatus`, `WsOrderBookEventType`,

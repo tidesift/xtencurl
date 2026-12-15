@@ -3,9 +3,9 @@ use std::string::ToString;
 
 use crate::{
   ApiStatus, BuilderId, CandleInterval, CandleType, Cursor, Decimal, ErrorCode, Nonce,
-  OpenInterestInterval, OrderId, OrderPriceType, OrderSortBy, OrderTpslType, PackVec, Pagination,
-  PositionSide, SelfTradeProtectionLevel, Side, TimeInForce, TimestampMs, TimestampSec,
-  TriggerDirection, VaultId, WsV2BookDepth, WsV2CandleType, WsV2Method, WsV2PriceType,
+  OpenInterestInterval, OrderId, OrderPriceType, OrderSortBy, OrderTpslType, Pagination,
+  PositionSide, SelfTradeProtectionLevel, Side, ThinVec, TimeInForce, TimestampMs, TimestampSec,
+  TriggerDirection, Utf8Bytes, VaultId, WsV2BookDepth, WsV2CandleType, WsV2Method, WsV2PriceType,
   ids::MAX_SAFE_NONCE,
   rest::builder::{BuilderConfig, MAX_DEFAULT_BUILDER_FEE},
 };
@@ -181,7 +181,7 @@ fn closed_enums_round_trip() {
 }
 
 #[test]
-fn error_codes_builder_config_and_packvec_layout() {
+fn error_codes_builder_config_and_thin_vec_layout() {
   assert!(ErrorCode::RATE_LIMITED.is_rate_limit());
   assert!(ErrorCode::RFQ_RATE_LIMITED.is_rate_limit());
   assert!(ErrorCode::SYSTEM_OVERLOADED.is_rate_limit());
@@ -215,12 +215,27 @@ fn error_codes_builder_config_and_packvec_layout() {
     .is_err()
   );
 
-  assert_eq!(size_of::<PackVec<u64>>(), size_of::<usize>());
-  assert_eq!(size_of::<Option<PackVec<u64>>>(), size_of::<usize>());
-  let empty: PackVec<u64> = PackVec::empty();
+  assert_eq!(size_of::<ThinVec<u64>>(), size_of::<usize>());
+  assert_eq!(size_of::<Option<ThinVec<u64>>>(), size_of::<usize>());
+  let empty: ThinVec<u64> = ThinVec::empty();
   assert!(empty.is_empty());
   assert_eq!(empty.len(), 0);
   assert_eq!(empty.strong_count(), 0);
+
+  let empty_text = Utf8Bytes::new();
+  assert!(empty_text.is_empty());
+  let static_text = Utf8Bytes::from_static("BTC-USD");
+  assert_eq!(static_text.as_str(), "BTC-USD");
+  assert_eq!(Utf8Bytes::copy_from_str("OK").as_str(), "OK");
+  assert_eq!(Utf8Bytes::try_copy_from_str("BUY").unwrap().as_str(), "BUY");
+  assert_eq!(
+    Decimal::try_from(Utf8Bytes::from_static("123.45")).unwrap(),
+    Decimal::from_str("123.45").unwrap()
+  );
+  assert_eq!(
+    Side::try_from(Utf8Bytes::from_static("BUY")).unwrap(),
+    Side::Buy
+  );
 
   let page = Pagination::new(Some(Cursor::new(99)), 2);
   assert_eq!(page.cursor(), Some(Cursor::new(99)));
@@ -263,16 +278,24 @@ mod serde_core_tests {
     );
     assert!(serde_json::from_str::<OpenInterestInterval>(r#""P1H""#).is_err());
   }
+
+  #[test]
+  fn utf8_bytes_serde_round_trip() {
+    let text: Utf8Bytes = serde_json::from_str(r#""BTC-USD""#).unwrap();
+    assert_eq!(text.as_str(), "BTC-USD");
+    assert_eq!(serde_json::to_string(&text).unwrap(), r#""BTC-USD""#);
+  }
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod alloc_tests {
-  use std::format;
+  use std::{format, string::String};
 
   use super::*;
   use crate::{
-    AccountId, EvmAddress, MarketName, MarketStatus, MarketType, OrderStatusReason,
+    AccountId, ApiError, EvmAddress, MarketName, MarketStatus, MarketType, OrderStatusReason,
     ReferenceMarket, StarkFeltHex,
+    rest::account::UpdateAccountInfoRequest,
     ws::{
       v1::{WsV1CandlesStream, WsV1OrderbooksStream, WsV1Stream},
       v2::{
@@ -283,10 +306,10 @@ mod alloc_tests {
   };
 
   #[test]
-  fn packvec_shared_cloning_and_address_validation() {
-    let v = PackVec::from_slice(&[1_u32, 2, 3]);
+  fn thin_vec_utf8_bytes_views_and_address_validation() {
+    let v = ThinVec::from_slice(&[1_u32, 2, 3]);
     let v2 = v.clone();
-    assert!(PackVec::ptr_eq(&v, &v2));
+    assert!(ThinVec::ptr_eq(&v, &v2));
     assert_eq!(v.strong_count(), 2);
     assert_eq!(v.as_slice(), &[1, 2, 3]);
     let mut v3 = v2;
@@ -294,15 +317,42 @@ mod alloc_tests {
     assert!(v3.is_empty());
     assert_eq!(taken.as_slice(), &[1, 2, 3]);
 
-    let arc_usdc = EvmAddress::try_new("0x3600000000000000000000000000000000000000").unwrap();
+    let from_static = MarketName::from_static("BTC-USD");
+    let from_utf8 = MarketName::new(Utf8Bytes::from_static("BTC-USD"));
+    assert_eq!(from_static, from_utf8);
+    assert_eq!(Utf8Bytes::from(from_static).as_str(), "BTC-USD");
+    let owned_market = String::from("ETH-USD");
+    assert_eq!(MarketName::from(owned_market.as_str()).as_str(), "ETH-USD");
+    assert_eq!(MarketName::from(owned_market).as_str(), "ETH-USD");
+
+    let api_err = ApiError::new(ErrorCode::BAD_REQUEST, "invalid request");
+    let msg: &str = api_err.message();
+    assert_eq!(msg, "invalid request");
+    assert_eq!(api_err.debug_info(), None);
+
+    let upd = UpdateAccountInfoRequest::new().with_description(Utf8Bytes::from_static("primary"));
+    let desc: Option<&str> = upd.description();
+    assert_eq!(desc, Some("primary"));
+
+    let arc_usdc_str = String::from("0x3600000000000000000000000000000000000000");
+    let arc_usdc = EvmAddress::try_new(arc_usdc_str.as_str()).unwrap();
     assert!(arc_usdc.is_valid());
+    assert_eq!(EvmAddress::try_new(arc_usdc_str).unwrap(), arc_usdc);
+    assert_eq!(
+      EvmAddress::try_new(Utf8Bytes::from_static(
+        "0x3600000000000000000000000000000000000000"
+      ))
+      .unwrap(),
+      arc_usdc
+    );
     assert!(EvmAddress::try_new("0x1234").is_err());
     assert!(EvmAddress::try_new("3600000000000000000000000000000000000000").is_err());
 
-    let felt =
-      StarkFeltHex::try_new("0x019ec96d4aea6fdc6f0b5f393fec3f186aefa8f0b8356f43d07b921ff48aa5da")
-        .unwrap();
+    let felt_str =
+      String::from("0x019ec96d4aea6fdc6f0b5f393fec3f186aefa8f0b8356f43d07b921ff48aa5da");
+    let felt = StarkFeltHex::try_new(felt_str.as_str()).unwrap();
     assert!(felt.is_valid());
+    assert_eq!(StarkFeltHex::try_new(felt_str).unwrap(), felt);
     assert!(StarkFeltHex::try_new("0x").is_err());
     assert!(StarkFeltHex::try_new("0xzzzz").is_err());
   }
@@ -323,6 +373,22 @@ mod alloc_tests {
 
     assert!(MarketType::from("SPOT").is_spot());
     assert!(MarketType::from("PERPETUAL").is_perpetual());
+    assert_eq!(
+      MarketType::from(Utf8Bytes::from_static("PERPETUAL")),
+      MarketType::Perpetual
+    );
+    assert_eq!(
+      MarketType::from(Utf8Bytes::from_static("OPTION"))
+        .unwrap_other()
+        .as_str(),
+      "OPTION"
+    );
+    let dyn_other = String::from("FUTURE_CONTRACT");
+    assert_eq!(
+      MarketType::from(dyn_other.as_str()).as_str(),
+      "FUTURE_CONTRACT"
+    );
+    assert_eq!(MarketType::from(dyn_other).as_str(), "FUTURE_CONTRACT");
     assert!(MarketStatus::from("REDUCE_ONLY_OI").is_reduce_only_oi());
     assert!(OrderStatusReason::from("TPSL_OTHER_SIDE_FILLED").is_tpsl_other_side_filled());
     assert!(OrderStatusReason::from("TRADING_OFF_MODE").is_trading_off_mode());
@@ -609,7 +675,7 @@ mod wire_serde_tests {
       ]
     }"#;
 
-    let resp: ApiResponse<PackVec<Market>> = serde_json::from_str(json).unwrap();
+    let resp: ApiResponse<ThinVec<Market>> = serde_json::from_str(json).unwrap();
     let markets = resp.into_data().unwrap();
     assert_eq!(markets.len(), 2);
 
@@ -722,7 +788,7 @@ mod wire_serde_tests {
         "l1Id": ""
       }
     ]"#;
-    let assets: PackVec<Asset> = serde_json::from_str(assets_json).unwrap();
+    let assets: ThinVec<Asset> = serde_json::from_str(assets_json).unwrap();
     assert_eq!(
       assets[0].arc_address(),
       Some(&EvmAddress::from(
@@ -929,7 +995,7 @@ mod wire_serde_tests {
 
     let empty_mc = MassCancelRequest::new();
     assert!(empty_mc.is_empty_filter());
-    let market_mc = empty_mc.with_markets(PackVec::from_slice(&[MarketName::from("BTC-USD")]));
+    let market_mc = empty_mc.with_markets(ThinVec::from_slice(&[MarketName::from("BTC-USD")]));
     assert!(!market_mc.is_empty_filter());
 
     let _limit_settlement = LimitOrderSettlement::new(
@@ -1150,7 +1216,7 @@ mod wire_serde_tests {
       "ts": 1797008400205,
       "seq": 2
     }"#;
-    let trades: WsV1Envelope<PackVec<PublicTrade>> = serde_json::from_str(trades_json).unwrap();
+    let trades: WsV1Envelope<ThinVec<PublicTrade>> = serde_json::from_str(trades_json).unwrap();
     assert_eq!(trades.event_type(), None);
     assert_eq!(trades.data().len(), 1);
 

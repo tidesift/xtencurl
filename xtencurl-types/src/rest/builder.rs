@@ -1,18 +1,17 @@
 //! Extended Builder Program configuration, dashboard stats, and builder trade reporting models.
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+use packvec::{ThinVec, Utf8Bytes};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-#[cfg(any(feature = "std", feature = "alloc"))]
-use smol_str::SmolStr;
 use vitrina::View;
 
+use crate::{decimal::Decimal, error::InvalidBuilderFeeError, ids::BuilderId};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{
-  PackVec,
   enums::{Side, TradeType},
   ids::{AccountId, MarketName, OrderId, TimestampMs, TradeId},
 };
-use crate::{decimal::Decimal, error::InvalidBuilderFeeError, ids::BuilderId};
 
 /// Default program-wide maximum Extended Builder Program fee rate (`0.0012` = 12 bps).
 pub const MAX_DEFAULT_BUILDER_FEE: Decimal = Decimal::from_parts(12, 0, 0, false, 4);
@@ -90,7 +89,7 @@ impl BuilderConfig {
 pub struct BuilderTotalStats {
   /// Display name of the builder.
   #[view(get(const = false))]
-  builder_name: SmolStr,
+  builder_name: Utf8Bytes,
   /// Cumulative matched volume attributed to the builder.
   volume: Decimal,
   /// Cumulative Extended protocol fees generated.
@@ -122,10 +121,10 @@ pub struct BuilderTotalStats {
 pub struct BuilderDailyStats {
   /// UTC calendar date in `YYYY-MM-DD` format.
   #[view(get(const = false))]
-  date: SmolStr,
+  date: Utf8Bytes,
   /// Display name of the builder.
   #[view(get(const = false))]
-  builder_name: SmolStr,
+  builder_name: Utf8Bytes,
   /// Daily matched volume attributed to the builder.
   volume: Decimal,
   /// Daily Extended protocol fees generated.
@@ -157,10 +156,10 @@ pub struct BuilderDailyStats {
 pub struct BuilderDashboard {
   /// Cumulative all-time stats per builder.
   #[view(get(const = false))]
-  total: PackVec<BuilderTotalStats>,
+  total: ThinVec<BuilderTotalStats>,
   /// Daily breakdown stats (`YYYY-MM-DD`) per builder.
   #[view(get(const = false))]
-  daily: PackVec<BuilderDailyStats>,
+  daily: ThinVec<BuilderDailyStats>,
 }
 
 /// Builder-attributed fill record returned by `GET /api/v1/builder/trades`.

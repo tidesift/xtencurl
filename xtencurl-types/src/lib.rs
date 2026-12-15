@@ -18,7 +18,18 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[macro_use]
 mod macros;
 
-mod pack_vec;
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[inline]
+pub(crate) fn utf8_from_string(s: std::string::String) -> packvec::Utf8Bytes {
+  #[cfg(target_has_atomic = "ptr")]
+  {
+    packvec::Utf8Bytes::from(s)
+  }
+  #[cfg(not(target_has_atomic = "ptr"))]
+  {
+    packvec::Utf8Bytes::copy_from_str(s.as_str())
+  }
+}
 
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 mod utils;
@@ -67,8 +78,7 @@ pub use ids::{
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub use ids::{AssetName, EvmAddress, ExternalOrderId, MarketName, StarkFeltHex};
-pub use pack_vec::PackVec;
-pub use packvec::ThinVec;
+pub use packvec::{ThinVec, Utf8Bytes};
 
 #[cfg(test)]
 mod tests;

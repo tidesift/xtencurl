@@ -4,13 +4,12 @@
 use core::fmt::Write as _;
 use std::{boxed::Box, string::String};
 
+use packvec::{ThinVec, Utf8Bytes};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-use smol_str::SmolStr;
 use vitrina::View;
 
 use crate::{
-  PackVec,
   decimal::Decimal,
   enums::{CandleInterval, CandleType, WsOrderBookEventType, WsV1EventType},
   ids::{MarketName, TimestampMs},
@@ -179,7 +178,7 @@ pub struct WsV1Envelope<T> {
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  error: Option<SmolStr>,
+  error: Option<Utf8Bytes>,
 }
 
 impl<T> WsV1Envelope<T> {
@@ -232,18 +231,18 @@ pub struct WsOrderBookData {
   /// Bid levels (wire key `"b"`).
   #[view(get(const = false))]
   #[cfg_attr(feature = "serde", serde(rename = "b"))]
-  bids: PackVec<WsOrderBookLevel>,
+  bids: ThinVec<WsOrderBookLevel>,
   /// Ask levels (wire key `"a"`).
   #[view(get(const = false))]
   #[cfg_attr(feature = "serde", serde(rename = "a"))]
-  asks: PackVec<WsOrderBookLevel>,
+  asks: ThinVec<WsOrderBookLevel>,
   /// Optional depth tag emitted by `depth=1` streams (wire key `"d"`, e.g. `"1"`).
   #[view(get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(rename = "d", default, skip_serializing_if = "Option::is_none")
   )]
-  depth: Option<SmolStr>,
+  depth: Option<Utf8Bytes>,
 }
 
 /// Mark or index price payload (`{m, p, ts}`) delivered on WS v1 `/prices/{mark,index}` and
@@ -272,7 +271,7 @@ pub struct WsPriceData {
 pub struct WsAccountOrdersData {
   /// Updated order records.
   #[view(get(const = false))]
-  orders: PackVec<Order>,
+  orders: ThinVec<Order>,
 }
 
 /// Wrapper object `{"trades": [...]}` delivered on `TRADE` / `ACCOUNT.TRADE` WebSocket pushes.
@@ -284,7 +283,7 @@ pub struct WsAccountOrdersData {
 pub struct WsAccountTradesData {
   /// Executed account fill records.
   #[view(get(const = false))]
-  trades: PackVec<AccountTrade>,
+  trades: ThinVec<AccountTrade>,
 }
 
 /// Wrapper object `{"balance": {...}}` delivered on `BALANCE` / `ACCOUNT.BALANCE` WebSocket pushes.
@@ -307,7 +306,7 @@ pub struct WsAccountBalanceData {
 pub struct WsAccountPositionsData {
   /// Updated perpetual position snapshots.
   #[view(get(const = false))]
-  positions: PackVec<Position>,
+  positions: ThinVec<Position>,
 }
 
 /// Wrapper object `{"spotBalances": [...]}` delivered on `SPOT_BALANCE` / `ACCOUNT.SPOT_BALANCE`
@@ -320,7 +319,7 @@ pub struct WsAccountPositionsData {
 pub struct WsAccountSpotBalancesData {
   /// Updated spot asset holdings (`updatedAt` in Unix seconds).
   #[view(get(const = false))]
-  spot_balances: PackVec<SpotBalance>,
+  spot_balances: ThinVec<SpotBalance>,
 }
 
 /// Typed private account event payload delivered on WebSocket v1 `/account`.
@@ -458,7 +457,7 @@ const _: () = {
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-          let mut kind: Option<SmolStr> = None;
+          let mut kind: Option<Utf8Bytes> = None;
           let mut event: Option<WsAccountEvent> = None;
           let mut raw_data: Option<BufferedValue> = None;
           let mut ts: Option<TimestampMs> = None;
@@ -466,7 +465,7 @@ const _: () = {
           let mut source_event_id: Option<Option<i64>> = None;
           let mut is_snapshot: Option<Option<bool>> = None;
 
-          while let Some(key) = map.next_key::<SmolStr>()? {
+          while let Some(key) = map.next_key::<Utf8Bytes>()? {
             match key.as_str() {
               "type" => {
                 if kind.is_some() {

@@ -1,9 +1,9 @@
 //! Private account, collateral/spot balance, position, funding, fee, leverage, rebate, and
 //! asset operation wire models.
 
+use packvec::Utf8Bytes;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-use smol_str::SmolStr;
 use vitrina::View;
 
 use crate::{
@@ -26,7 +26,7 @@ pub struct AccountInfo {
   account_id: AccountId,
   /// Human-readable account label / description.
   #[view(get(const = false))]
-  description: SmolStr,
+  description: Utf8Bytes,
   /// Zero-based sub-account index (up to 10 sub-accounts per wallet).
   account_index: u32,
   /// Account status (`ACTIVE`, `FROZEN`, `SUSPENDED`).
@@ -77,7 +77,7 @@ pub struct UpdateAccountInfoRequest {
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  description: Option<SmolStr>,
+  description: Option<Utf8Bytes>,
 }
 
 /// Account collateral balance, margin, and spot equity summary returned by
@@ -235,7 +235,7 @@ pub struct Position {
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  status: Option<SmolStr>,
+  status: Option<Utf8Bytes>,
   /// Position direction (`LONG` or `SHORT`).
   side: PositionSide,
   /// Configured leverage for this market.
@@ -344,7 +344,7 @@ pub struct HistoricalPosition {
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  exit_type: Option<SmolStr>,
+  exit_type: Option<Utf8Bytes>,
   /// Leverage applied to the position.
   leverage: Decimal,
   /// Closed position size in base units.
@@ -456,7 +456,7 @@ pub struct LeverageSetting {
 pub struct AssetOperation {
   /// Operation identifier string.
   #[view(get(const = false))]
-  id: SmolStr,
+  id: Utf8Bytes,
   /// Operation classification (`DEPOSIT`, `WITHDRAWAL`, `TRANSFER`, `CLAIM`, etc.).
   #[cfg_attr(feature = "serde", serde(rename = "type"))]
   operation_type: AssetOperationType,
@@ -494,7 +494,7 @@ pub struct AssetOperation {
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  chain: Option<SmolStr>,
+  chain: Option<Utf8Bytes>,
 }
 
 /// Maker / referral rebate statistics returned by `GET /api/v1/user/rebates/stats`.

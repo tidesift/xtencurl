@@ -9,13 +9,11 @@ macro_rules! closed_str_enum_impls {
       }
     }
 
-    #[cfg(any(feature = "std", feature = "alloc"))]
-    #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-    impl TryFrom<smol_str::SmolStr> for $name {
+    impl TryFrom<packvec::Utf8Bytes> for $name {
       type Error = $err;
 
       #[inline]
-      fn try_from(s: smol_str::SmolStr) -> Result<Self, $err> {
+      fn try_from(s: packvec::Utf8Bytes) -> Result<Self, $err> {
         Self::from_str_inner(s.as_str())
       }
     }
@@ -149,13 +147,19 @@ macro_rules! string_id_newtype {
     #[repr(transparent)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     #[cfg_attr(feature = "serde", serde(transparent))]
-    pub struct $name(smol_str::SmolStr);
+    pub struct $name(packvec::Utf8Bytes);
 
     impl $name {
-      /// Creates a value from its underlying `SmolStr`.
+      /// Creates a value from its underlying [`Utf8Bytes`](crate::Utf8Bytes).
       #[inline]
-      pub const fn new(value: smol_str::SmolStr) -> Self {
+      pub const fn new(value: packvec::Utf8Bytes) -> Self {
         Self(value)
+      }
+
+      /// Creates a value by borrowing a static string slice without copying or allocating.
+      #[inline]
+      pub const fn from_static(s: &'static str) -> Self {
+        Self(packvec::Utf8Bytes::from_static(s))
       }
 
       /// Returns the underlying string slice.
@@ -164,9 +168,9 @@ macro_rules! string_id_newtype {
         self.0.as_str()
       }
 
-      /// Consumes `self` and returns the inner `SmolStr`.
+      /// Consumes `self` and returns the inner [`Utf8Bytes`](crate::Utf8Bytes).
       #[inline]
-      pub fn into_inner(self) -> smol_str::SmolStr {
+      pub fn into_inner(self) -> packvec::Utf8Bytes {
         self.0
       }
     }
@@ -201,14 +205,14 @@ macro_rules! string_id_newtype {
       }
     }
 
-    impl From<smol_str::SmolStr> for $name {
+    impl From<packvec::Utf8Bytes> for $name {
       #[inline]
-      fn from(value: smol_str::SmolStr) -> Self {
+      fn from(value: packvec::Utf8Bytes) -> Self {
         Self(value)
       }
     }
 
-    impl From<$name> for smol_str::SmolStr {
+    impl From<$name> for packvec::Utf8Bytes {
       #[inline]
       fn from(value: $name) -> Self {
         value.0
@@ -218,14 +222,14 @@ macro_rules! string_id_newtype {
     impl From<&str> for $name {
       #[inline]
       fn from(s: &str) -> Self {
-        Self(smol_str::SmolStr::new(s))
+        Self(packvec::Utf8Bytes::copy_from_str(s))
       }
     }
 
     impl From<std::string::String> for $name {
       #[inline]
       fn from(s: std::string::String) -> Self {
-        Self(smol_str::SmolStr::from(s))
+        Self(crate::utf8_from_string(s))
       }
     }
 
@@ -241,28 +245,28 @@ macro_rules! string_id_newtype {
     impl PartialEq<str> for $name {
       #[inline]
       fn eq(&self, other: &str) -> bool {
-        self.0 == other
+        self.as_str() == other
       }
     }
 
     impl PartialEq<&str> for $name {
       #[inline]
       fn eq(&self, other: &&str) -> bool {
-        self.0 == *other
+        self.as_str() == *other
       }
     }
 
     impl PartialEq<$name> for str {
       #[inline]
       fn eq(&self, other: &$name) -> bool {
-        other.0 == self
+        other.as_str() == self
       }
     }
 
     impl PartialEq<$name> for &str {
       #[inline]
       fn eq(&self, other: &$name) -> bool {
-        other.0 == *self
+        other.as_str() == *self
       }
     }
   };
@@ -288,21 +292,29 @@ macro_rules! open_str_enum_impls {
     impl From<&str> for $name {
       #[inline]
       fn from(s: &str) -> Self {
-        Self::from_str_inner(s)
+        Self::from_known_str(s).unwrap_or_else(|| Self::Other(packvec::Utf8Bytes::copy_from_str(s)))
       }
     }
 
-    impl From<smol_str::SmolStr> for $name {
+    impl From<packvec::Utf8Bytes> for $name {
       #[inline]
-      fn from(s: smol_str::SmolStr) -> Self {
-        Self::from_str_inner(s)
+      fn from(s: packvec::Utf8Bytes) -> Self {
+        if let Some(known) = Self::from_known_str(s.as_str()) {
+          known
+        } else {
+          Self::Other(s)
+        }
       }
     }
 
     impl From<std::string::String> for $name {
       #[inline]
       fn from(s: std::string::String) -> Self {
-        Self::from_str_inner(s)
+        if let Some(known) = Self::from_known_str(s.as_str()) {
+          known
+        } else {
+          Self::Other(crate::utf8_from_string(s))
+        }
       }
     }
 
@@ -311,7 +323,7 @@ macro_rules! open_str_enum_impls {
 
       #[inline]
       fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(Self::from_str_inner(s))
+        Ok(Self::from(s))
       }
     }
 
@@ -378,30 +390,32 @@ macro_rules! open_str_enum_impls {
             where
               E: Error,
             {
-              let parsed = $name::from_str_inner(value);
               #[cfg(feature = "strict-serde")]
-              if parsed.is_other() {
-                return Err(Error::custom(format_args!(
-                  "unknown variant `{value}` for {}",
-                  $expecting
-                )));
+              {
+                $name::from_known_str(value).ok_or_else(|| {
+                  Error::custom(format_args!("unknown variant `{value}` for {}", $expecting))
+                })
               }
-              Ok(parsed)
+              #[cfg(not(feature = "strict-serde"))]
+              {
+                Ok($name::from(value))
+              }
             }
 
             fn visit_string<E>(self, value: std::string::String) -> Result<Self::Value, E>
             where
               E: Error,
             {
-              let parsed = $name::from_str_inner(value);
               #[cfg(feature = "strict-serde")]
-              if parsed.is_other() {
-                return Err(Error::custom(format_args!(
-                  "unknown variant `{parsed}` for {}",
-                  $expecting
-                )));
+              {
+                $name::from_known_str(value.as_str()).ok_or_else(|| {
+                  Error::custom(format_args!("unknown variant `{value}` for {}", $expecting))
+                })
               }
-              Ok(parsed)
+              #[cfg(not(feature = "strict-serde"))]
+              {
+                Ok($name::from(value))
+              }
             }
           }
 

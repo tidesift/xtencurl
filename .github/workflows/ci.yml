@@ -340,16 +340,19 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-publish-dry-run-${{ hashFiles('**/Cargo.toml') }}
+          key: ${{ runner.os }}-publish-dry-run-v2-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-publish-dry-run-
+            ${{ runner.os }}-publish-dry-run-v2-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
       - name: cargo publish --dry-run --workspace
-        run: cargo publish --dry-run --workspace
+        run: |
+          rm -rf "${CARGO_HOME:-$HOME/.cargo}"/registry/src/-* target/package
+          cargo publish --dry-run --workspace
 
   changelog:
     name: changelog

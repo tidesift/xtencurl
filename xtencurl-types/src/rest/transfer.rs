@@ -1,13 +1,12 @@
 //! Sub-account transfers, Starknet/Arc withdrawals, bridge configuration/quotes, and
 //! deposit/withdrawal status updates.
 
+use packvec::{ThinVec, Utf8Bytes};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-use smol_str::SmolStr;
 use vitrina::View;
 
 use crate::{
-  PackVec,
   decimal::Decimal,
   enums::{DepositStatus, WithdrawalStatus},
   ids::{
@@ -170,21 +169,21 @@ pub struct WithdrawalRequest {
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  description: Option<SmolStr>,
+  description: Option<Utf8Bytes>,
   /// Optional destination bridge chain identifier.
   #[view(option, default(value = None), get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  chain_id: Option<SmolStr>,
+  chain_id: Option<Utf8Bytes>,
   /// Optional committed bridge quote ID.
   #[view(option, default(value = None), get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  quote_id: Option<SmolStr>,
+  quote_id: Option<Utf8Bytes>,
   /// Optional asset symbol being withdrawn.
   #[view(option, default(value = None))]
   #[cfg_attr(
@@ -214,7 +213,7 @@ pub struct WithdrawalResponse {
 pub struct BridgeChainConfig {
   /// Chain name or identifier (for example, `"ARB"`, `"BASE"`, `"ETH"`, `"ARC"`).
   #[view(get(const = false))]
-  chain: SmolStr,
+  chain: Utf8Bytes,
   /// On-chain bridge contract address on `chain`.
   contract_address: EvmAddress,
 }
@@ -228,7 +227,7 @@ pub struct BridgeChainConfig {
 pub struct BridgeConfig {
   /// Supported bridge chains and their contract addresses.
   #[view(get(const = false))]
-  chains: PackVec<BridgeChainConfig>,
+  chains: ThinVec<BridgeChainConfig>,
 }
 
 /// Bridge quote returned by `GET /api/v1/user/bridge/quote` and committed via
@@ -241,7 +240,7 @@ pub struct BridgeConfig {
 pub struct BridgeQuote {
   /// Quote identifier to commit before submitting the withdrawal.
   #[view(get(const = false))]
-  id: SmolStr,
+  id: Utf8Bytes,
   /// Bridge fee in collateral units.
   fee: Decimal,
   /// Optional quote expiration timestamp in Unix milliseconds.
@@ -261,7 +260,7 @@ pub struct BridgeQuote {
 pub struct DepositStatusUpdate {
   /// Deposit identifier string.
   #[view(get(const = false))]
-  id: SmolStr,
+  id: Utf8Bytes,
   /// Credited account identifier.
   account_id: AccountId,
   /// Deposited asset symbol.
@@ -290,7 +289,7 @@ pub struct DepositStatusUpdate {
 pub struct WithdrawalStatusUpdate {
   /// Withdrawal identifier string.
   #[view(get(const = false))]
-  id: SmolStr,
+  id: Utf8Bytes,
   /// Debited account identifier.
   account_id: AccountId,
   /// Withdrawn asset symbol.

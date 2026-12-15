@@ -3,13 +3,12 @@
 use core::{fmt, str::FromStr};
 use std::{boxed::Box, format, string::String};
 
+use packvec::{ThinVec, Utf8Bytes};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-use smol_str::SmolStr;
 use vitrina::View;
 
 use crate::{
-  PackVec,
   enums::{
     ApiStatus, CandleInterval, WsV2BookDepth, WsV2CandleType, WsV2EventType, WsV2Method,
     WsV2PriceType,
@@ -246,7 +245,7 @@ pub struct WsV2AccountSubscribeParams {
   selector: WsV2AccountSelector,
   /// API key for authenticating the private account subscription.
   #[view(new(into), get(const = false))]
-  api_key: SmolStr,
+  api_key: Utf8Bytes,
 }
 
 impl fmt::Debug for WsV2AccountSubscribeParams {
@@ -404,12 +403,12 @@ const _: () = {
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-          let mut scope: Option<SmolStr> = None;
+          let mut scope: Option<Utf8Bytes> = None;
           let mut selector: Option<ParsedSelector> = None;
           let mut raw_selector: Option<BufferedValue> = None;
-          let mut api_key: Option<SmolStr> = None;
+          let mut api_key: Option<Utf8Bytes> = None;
 
-          while let Some(key) = map.next_key::<SmolStr>()? {
+          while let Some(key) = map.next_key::<Utf8Bytes>()? {
             match key.as_str() {
               "scope" => {
                 if scope.is_some() {
@@ -507,7 +506,7 @@ const _: () = {
 pub struct WsV2UnsubscribeParams {
   /// Canonical topic subscription ID (for example, `"orderbooks.1.BTC-USD"`).
   #[view(new(into), get(const = false))]
-  subscription: SmolStr,
+  subscription: Utf8Bytes,
 }
 
 /// Typed JSON-RPC 2.0 request payload for [`WsV2Request`].
@@ -547,7 +546,7 @@ impl WsV2Request {
 
   /// Creates an `unsubscribe` JSON-RPC request for `subscription`.
   #[inline]
-  pub fn unsubscribe(id: WsV2RpcId, subscription: impl Into<SmolStr>) -> Self {
+  pub fn unsubscribe(id: WsV2RpcId, subscription: impl Into<Utf8Bytes>) -> Self {
     Self {
       id,
       params: WsV2RequestParams::Unsubscribe(WsV2UnsubscribeParams::new(subscription)),
@@ -645,19 +644,19 @@ const _: () = {
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-          let mut jsonrpc: Option<SmolStr> = None;
+          let mut jsonrpc: Option<Utf8Bytes> = None;
           let mut id: Option<WsV2RpcId> = None;
           let mut method: Option<WsV2Method> = None;
           let mut params: Option<WsV2RequestParams> = None;
           let mut raw_params: Option<BufferedValue> = None;
 
-          while let Some(key) = map.next_key::<SmolStr>()? {
+          while let Some(key) = map.next_key::<Utf8Bytes>()? {
             match key.as_str() {
               "jsonrpc" => {
                 if jsonrpc.is_some() {
                   return Err(A::Error::duplicate_field("jsonrpc"));
                 }
-                let version: SmolStr = map.next_value()?;
+                let version: Utf8Bytes = map.next_value()?;
                 if version.as_str() != "2.0" {
                   return Err(A::Error::custom(format_args!(
                     "unsupported jsonrpc version `{version}` (expected \"2.0\")"
@@ -754,14 +753,14 @@ pub struct WsV2RpcResult {
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  subscription: Option<SmolStr>,
+  subscription: Option<Utf8Bytes>,
   /// Active subscription topic IDs returned by `list-subscriptions`.
   #[view(get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  subscriptions: Option<PackVec<SmolStr>>,
+  subscriptions: Option<ThinVec<Utf8Bytes>>,
 }
 
 /// JSON-RPC 2.0 error object inside [`WsV2Response`].
@@ -775,7 +774,7 @@ pub struct WsV2RpcError {
   code: ErrorCode,
   /// Human-readable error message.
   #[view(get(const = false))]
-  message: SmolStr,
+  message: Utf8Bytes,
 }
 
 /// Server-to-client JSON-RPC 2.0 acknowledgement or error response on `/v2/rpc`.
@@ -790,7 +789,7 @@ pub struct WsV2RpcError {
 pub struct WsV2Response {
   /// JSON-RPC protocol version (`"2.0"`).
   #[view(get(const = false))]
-  jsonrpc: SmolStr,
+  jsonrpc: Utf8Bytes,
   /// Correlated request identifier (deserializes both `"1"` and `1`).
   id: WsV2RpcId,
   /// Present on successful RPC calls.
@@ -852,14 +851,14 @@ pub struct WsV2PushEnvelope<T> {
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  error: Option<SmolStr>,
+  error: Option<Utf8Bytes>,
   /// Server publish timestamp in Unix milliseconds.
   ts: TimestampMs,
   /// Connection-level monotonic sequence number starting at `0`.
   seq: u64,
   /// Topic subscription ID that produced this event.
   #[view(get(const = false))]
-  subscription: SmolStr,
+  subscription: Utf8Bytes,
   /// Snapshot flag present on `ACCOUNT.*` events.
   #[cfg_attr(
     feature = "serde",
@@ -934,10 +933,10 @@ pub struct WsV2AccountMessage {
   seq: u64,
   /// Topic subscription ID (for example, `"account.42"`).
   #[view(get(const = false))]
-  subscription: SmolStr,
+  subscription: Utf8Bytes,
   /// Optional error detail.
   #[view(get(const = false))]
-  error: Option<SmolStr>,
+  error: Option<Utf8Bytes>,
   /// Optional upstream event identifier.
   source_event_id: Option<i64>,
 }
@@ -1032,17 +1031,17 @@ const _: () = {
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-          let mut kind: Option<SmolStr> = None;
+          let mut kind: Option<Utf8Bytes> = None;
           let mut payload: Option<WsV2AccountPayload> = None;
           let mut raw_data: Option<BufferedValue> = None;
           let mut is_snapshot: Option<bool> = None;
           let mut ts: Option<TimestampMs> = None;
           let mut seq: Option<u64> = None;
-          let mut subscription: Option<SmolStr> = None;
-          let mut error: Option<Option<SmolStr>> = None;
+          let mut subscription: Option<Utf8Bytes> = None;
+          let mut error: Option<Option<Utf8Bytes>> = None;
           let mut source_event_id: Option<Option<i64>> = None;
 
-          while let Some(key) = map.next_key::<SmolStr>()? {
+          while let Some(key) = map.next_key::<Utf8Bytes>()? {
             match key.as_str() {
               "type" => {
                 if kind.is_some() {

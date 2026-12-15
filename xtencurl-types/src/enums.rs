@@ -2,10 +2,10 @@
 
 use core::time::Duration;
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+use packvec::Utf8Bytes;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-#[cfg(any(feature = "std", feature = "alloc"))]
-use smol_str::SmolStr;
 use vitrina::View;
 
 use crate::error::ParseEnumError;
@@ -589,7 +589,7 @@ pub enum MarketType {
   /// Spot market (`"SPOT"`).
   Spot,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -604,14 +604,11 @@ impl MarketType {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "PERPETUAL" => Self::Perpetual,
-      "SPOT" => Self::Spot,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "PERPETUAL" => Some(Self::Perpetual),
+      "SPOT" => Some(Self::Spot),
+      _ => None,
     }
   }
 }
@@ -641,7 +638,7 @@ pub enum MarketStatus {
   /// Temporarily paused (`"PAUSED"`).
   Paused,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -661,19 +658,16 @@ impl MarketStatus {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "ACTIVE" => Self::Active,
-      "REDUCE_ONLY" => Self::ReduceOnly,
-      "DELISTED" => Self::Delisted,
-      "PRELISTED" => Self::Prelisted,
-      "DISABLED" => Self::Disabled,
-      "REDUCE_ONLY_OI" => Self::ReduceOnlyOi,
-      "PAUSED" => Self::Paused,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "ACTIVE" => Some(Self::Active),
+      "REDUCE_ONLY" => Some(Self::ReduceOnly),
+      "DELISTED" => Some(Self::Delisted),
+      "PRELISTED" => Some(Self::Prelisted),
+      "DISABLED" => Some(Self::Disabled),
+      "REDUCE_ONLY_OI" => Some(Self::ReduceOnlyOi),
+      "PAUSED" => Some(Self::Paused),
+      _ => None,
     }
   }
 }
@@ -697,7 +691,7 @@ pub enum TradingHours {
   /// Regular reference-exchange hours (`"REGULAR"`).
   Regular,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -714,16 +708,13 @@ impl TradingHours {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "CONTINUOUS" => Self::Continuous,
-      "WEEKDAYS" => Self::Weekdays,
-      "NO_OVERNIGHT" => Self::NoOvernight,
-      "REGULAR" => Self::Regular,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "CONTINUOUS" => Some(Self::Continuous),
+      "WEEKDAYS" => Some(Self::Weekdays),
+      "NO_OVERNIGHT" => Some(Self::NoOvernight),
+      "REGULAR" => Some(Self::Regular),
+      _ => None,
     }
   }
 }
@@ -758,7 +749,7 @@ pub enum ReferenceMarket {
   /// US equity index futures calendar (`"us_index_fut"`).
   UsIndexFut,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -779,20 +770,17 @@ impl ReferenceMarket {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "null" => Self::None,
-      "always_open" => Self::AlwaysOpen,
-      "commodity_cme" => Self::CommodityCme,
-      "fx" => Self::Fx,
-      "jp_equity" => Self::JpEquity,
-      "kr_equity" => Self::KrEquity,
-      "us_equity" => Self::UsEquity,
-      "us_index_fut" => Self::UsIndexFut,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "null" => Some(Self::None),
+      "always_open" => Some(Self::AlwaysOpen),
+      "commodity_cme" => Some(Self::CommodityCme),
+      "fx" => Some(Self::Fx),
+      "jp_equity" => Some(Self::JpEquity),
+      "kr_equity" => Some(Self::KrEquity),
+      "us_equity" => Some(Self::UsEquity),
+      "us_index_fut" => Some(Self::UsIndexFut),
+      _ => None,
     }
   }
 }
@@ -818,7 +806,7 @@ pub enum OrderType {
   /// Time-weighted average price order (`"TWAP"`).
   Twap,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -836,17 +824,14 @@ impl OrderType {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "LIMIT" => Self::Limit,
-      "MARKET" => Self::Market,
-      "CONDITIONAL" => Self::Conditional,
-      "TPSL" => Self::Tpsl,
-      "TWAP" => Self::Twap,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "LIMIT" => Some(Self::Limit),
+      "MARKET" => Some(Self::Market),
+      "CONDITIONAL" => Some(Self::Conditional),
+      "TPSL" => Some(Self::Tpsl),
+      "TWAP" => Some(Self::Twap),
+      _ => None,
     }
   }
 }
@@ -878,7 +863,7 @@ pub enum OrderStatus {
   /// Rejected (`"REJECTED"`).
   Rejected,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -899,20 +884,17 @@ impl OrderStatus {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "UNKNOWN" => Self::Unknown,
-      "NEW" => Self::New,
-      "UNTRIGGERED" => Self::Untriggered,
-      "PARTIALLY_FILLED" => Self::PartiallyFilled,
-      "FILLED" => Self::Filled,
-      "CANCELLED" => Self::Cancelled,
-      "EXPIRED" => Self::Expired,
-      "REJECTED" => Self::Rejected,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "UNKNOWN" => Some(Self::Unknown),
+      "NEW" => Some(Self::New),
+      "UNTRIGGERED" => Some(Self::Untriggered),
+      "PARTIALLY_FILLED" => Some(Self::PartiallyFilled),
+      "FILLED" => Some(Self::Filled),
+      "CANCELLED" => Some(Self::Cancelled),
+      "EXPIRED" => Some(Self::Expired),
+      "REJECTED" => Some(Self::Rejected),
+      _ => None,
     }
   }
 }
@@ -978,7 +960,7 @@ pub enum OrderStatusReason {
   /// Market trading is currently off (`"TRADING_OFF_MODE"`).
   TradingOffMode,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1016,37 +998,34 @@ impl OrderStatusReason {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "UNKNOWN" => Self::Unknown,
-      "NONE" => Self::None,
-      "UNKNOWN_MARKET" => Self::UnknownMarket,
-      "DISABLED_MARKET" => Self::DisabledMarket,
-      "NOT_ENOUGH_FUNDS" => Self::NotEnoughFunds,
-      "NO_LIQUIDITY" => Self::NoLiquidity,
-      "INVALID_FEE" => Self::InvalidFee,
-      "INVALID_QTY" => Self::InvalidQty,
-      "INVALID_PRICE" => Self::InvalidPrice,
-      "INVALID_VALUE" => Self::InvalidValue,
-      "UNKNOWN_ACCOUNT" => Self::UnknownAccount,
-      "SELF_TRADE_PROTECTION" => Self::SelfTradeProtection,
-      "POST_ONLY_FAILED" => Self::PostOnlyFailed,
-      "REDUCE_ONLY_FAILED" => Self::ReduceOnlyFailed,
-      "INVALID_EXPIRE_TIME" => Self::InvalidExpireTime,
-      "POSITION_TPSL_CONFLICT" => Self::PositionTpslConflict,
-      "INVALID_LEVERAGE" => Self::InvalidLeverage,
-      "PREV_ORDER_NOT_FOUND" => Self::PrevOrderNotFound,
-      "PREV_ORDER_TRIGGERED" => Self::PrevOrderTriggered,
-      "TPSL_OTHER_SIDE_FILLED" => Self::TpslOtherSideFilled,
-      "PREV_ORDER_CONFLICT" => Self::PrevOrderConflict,
-      "ORDER_REPLACED" => Self::OrderReplaced,
-      "POST_ONLY_MODE" => Self::PostOnlyMode,
-      "REDUCE_ONLY_MODE" => Self::ReduceOnlyMode,
-      "TRADING_OFF_MODE" => Self::TradingOffMode,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "UNKNOWN" => Some(Self::Unknown),
+      "NONE" => Some(Self::None),
+      "UNKNOWN_MARKET" => Some(Self::UnknownMarket),
+      "DISABLED_MARKET" => Some(Self::DisabledMarket),
+      "NOT_ENOUGH_FUNDS" => Some(Self::NotEnoughFunds),
+      "NO_LIQUIDITY" => Some(Self::NoLiquidity),
+      "INVALID_FEE" => Some(Self::InvalidFee),
+      "INVALID_QTY" => Some(Self::InvalidQty),
+      "INVALID_PRICE" => Some(Self::InvalidPrice),
+      "INVALID_VALUE" => Some(Self::InvalidValue),
+      "UNKNOWN_ACCOUNT" => Some(Self::UnknownAccount),
+      "SELF_TRADE_PROTECTION" => Some(Self::SelfTradeProtection),
+      "POST_ONLY_FAILED" => Some(Self::PostOnlyFailed),
+      "REDUCE_ONLY_FAILED" => Some(Self::ReduceOnlyFailed),
+      "INVALID_EXPIRE_TIME" => Some(Self::InvalidExpireTime),
+      "POSITION_TPSL_CONFLICT" => Some(Self::PositionTpslConflict),
+      "INVALID_LEVERAGE" => Some(Self::InvalidLeverage),
+      "PREV_ORDER_NOT_FOUND" => Some(Self::PrevOrderNotFound),
+      "PREV_ORDER_TRIGGERED" => Some(Self::PrevOrderTriggered),
+      "TPSL_OTHER_SIDE_FILLED" => Some(Self::TpslOtherSideFilled),
+      "PREV_ORDER_CONFLICT" => Some(Self::PrevOrderConflict),
+      "ORDER_REPLACED" => Some(Self::OrderReplaced),
+      "POST_ONLY_MODE" => Some(Self::PostOnlyMode),
+      "REDUCE_ONLY_MODE" => Some(Self::ReduceOnlyMode),
+      "TRADING_OFF_MODE" => Some(Self::TradingOffMode),
+      _ => None,
     }
   }
 }
@@ -1072,7 +1051,7 @@ pub enum TriggerPriceType {
   /// Mid-book price (`"MID"`).
   Mid,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1090,17 +1069,14 @@ impl TriggerPriceType {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "UNKNOWN" => Self::Unknown,
-      "MARK" => Self::Mark,
-      "INDEX" => Self::Index,
-      "LAST" => Self::Last,
-      "MID" => Self::Mid,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "UNKNOWN" => Some(Self::Unknown),
+      "MARK" => Some(Self::Mark),
+      "INDEX" => Some(Self::Index),
+      "LAST" => Some(Self::Last),
+      "MID" => Some(Self::Mid),
+      _ => None,
     }
   }
 }
@@ -1122,7 +1098,7 @@ pub enum TradeType {
   /// Auto-deleveraging fill (`"DELEVERAGE"`).
   Deleverage,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1138,15 +1114,12 @@ impl TradeType {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "TRADE" => Self::Trade,
-      "LIQUIDATION" => Self::Liquidation,
-      "DELEVERAGE" => Self::Deleverage,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "TRADE" => Some(Self::Trade),
+      "LIQUIDATION" => Some(Self::Liquidation),
+      "DELEVERAGE" => Some(Self::Deleverage),
+      _ => None,
     }
   }
 }
@@ -1168,7 +1141,7 @@ pub enum DepositStatus {
   /// Deposit rejected (`"REJECTED"`).
   Rejected,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1184,15 +1157,12 @@ impl DepositStatus {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "CREATED" => Self::Created,
-      "PROCESSED" => Self::Processed,
-      "REJECTED" => Self::Rejected,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "CREATED" => Some(Self::Created),
+      "PROCESSED" => Some(Self::Processed),
+      "REJECTED" => Some(Self::Rejected),
+      _ => None,
     }
   }
 }
@@ -1218,7 +1188,7 @@ pub enum WithdrawalStatus {
   /// Rejected (`"REJECTED"`).
   Rejected,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1236,17 +1206,14 @@ impl WithdrawalStatus {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "CREATED" => Self::Created,
-      "IN_PROGRESS" => Self::InProgress,
-      "READY_FOR_CLAIM" => Self::ReadyForClaim,
-      "COMPLETED" => Self::Completed,
-      "REJECTED" => Self::Rejected,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "CREATED" => Some(Self::Created),
+      "IN_PROGRESS" => Some(Self::InProgress),
+      "READY_FOR_CLAIM" => Some(Self::ReadyForClaim),
+      "COMPLETED" => Some(Self::Completed),
+      "REJECTED" => Some(Self::Rejected),
+      _ => None,
     }
   }
 }
@@ -1274,7 +1241,7 @@ pub enum AssetOperationType {
   /// Testnet faucet / reward claim (`"CLAIM"`).
   Claim,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1293,18 +1260,15 @@ impl AssetOperationType {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "DEPOSIT" => Self::Deposit,
-      "WITHDRAWAL" => Self::Withdrawal,
-      "TRANSFER" => Self::Transfer,
-      "FAST_WITHDRAWAL" => Self::FastWithdrawal,
-      "SLOW_WITHDRAWAL" => Self::SlowWithdrawal,
-      "CLAIM" => Self::Claim,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "DEPOSIT" => Some(Self::Deposit),
+      "WITHDRAWAL" => Some(Self::Withdrawal),
+      "TRANSFER" => Some(Self::Transfer),
+      "FAST_WITHDRAWAL" => Some(Self::FastWithdrawal),
+      "SLOW_WITHDRAWAL" => Some(Self::SlowWithdrawal),
+      "CLAIM" => Some(Self::Claim),
+      _ => None,
     }
   }
 }
@@ -1334,7 +1298,7 @@ pub enum AssetOperationStatus {
   /// Rejected (`"REJECTED"`).
   Rejected,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1354,19 +1318,16 @@ impl AssetOperationStatus {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "UNKNOWN" => Self::Unknown,
-      "CREATED" => Self::Created,
-      "IN_PROGRESS" => Self::InProgress,
-      "READY_FOR_CLAIM" => Self::ReadyForClaim,
-      "COMPLETED" => Self::Completed,
-      "PROCESSED" => Self::Processed,
-      "REJECTED" => Self::Rejected,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "UNKNOWN" => Some(Self::Unknown),
+      "CREATED" => Some(Self::Created),
+      "IN_PROGRESS" => Some(Self::InProgress),
+      "READY_FOR_CLAIM" => Some(Self::ReadyForClaim),
+      "COMPLETED" => Some(Self::Completed),
+      "PROCESSED" => Some(Self::Processed),
+      "REJECTED" => Some(Self::Rejected),
+      _ => None,
     }
   }
 }
@@ -1388,7 +1349,7 @@ pub enum AccountStatus {
   /// Suspended account (`"SUSPENDED"`).
   Suspended,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1404,15 +1365,12 @@ impl AccountStatus {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "ACTIVE" => Self::Active,
-      "FROZEN" => Self::Frozen,
-      "SUSPENDED" => Self::Suspended,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "ACTIVE" => Some(Self::Active),
+      "FROZEN" => Some(Self::Frozen),
+      "SUSPENDED" => Some(Self::Suspended),
+      _ => None,
     }
   }
 }
@@ -1432,7 +1390,7 @@ pub enum WsOrderBookEventType {
   /// Incremental order book delta (`"DELTA"`).
   Delta,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1447,14 +1405,11 @@ impl WsOrderBookEventType {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "SNAPSHOT" => Self::Snapshot,
-      "DELTA" => Self::Delta,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "SNAPSHOT" => Some(Self::Snapshot),
+      "DELTA" => Some(Self::Delta),
+      _ => None,
     }
   }
 }
@@ -1493,7 +1448,7 @@ pub enum WsV1EventType {
   /// Account withdrawal status update (`"WITHDRAWAL"`).
   Withdrawal,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1517,23 +1472,20 @@ impl WsV1EventType {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "SNAPSHOT" => Self::Snapshot,
-      "DELTA" => Self::Delta,
-      "MP" => Self::Mp,
-      "IP" => Self::Ip,
-      "ORDER" => Self::Order,
-      "TRADE" => Self::Trade,
-      "BALANCE" => Self::Balance,
-      "POSITION" => Self::Position,
-      "SPOT_BALANCE" => Self::SpotBalance,
-      "DEPOSIT" => Self::Deposit,
-      "WITHDRAWAL" => Self::Withdrawal,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "SNAPSHOT" => Some(Self::Snapshot),
+      "DELTA" => Some(Self::Delta),
+      "MP" => Some(Self::Mp),
+      "IP" => Some(Self::Ip),
+      "ORDER" => Some(Self::Order),
+      "TRADE" => Some(Self::Trade),
+      "BALANCE" => Some(Self::Balance),
+      "POSITION" => Some(Self::Position),
+      "SPOT_BALANCE" => Some(Self::SpotBalance),
+      "DEPOSIT" => Some(Self::Deposit),
+      "WITHDRAWAL" => Some(Self::Withdrawal),
+      _ => None,
     }
   }
 }
@@ -1577,7 +1529,7 @@ pub enum WsV2EventType {
   /// Account withdrawal update (`"ACCOUNT.WITHDRAWAL"`).
   AccountWithdrawal,
   /// Unrecognized wire value (rejected under `strict-serde`).
-  Other(SmolStr),
+  Other(Utf8Bytes),
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1604,26 +1556,23 @@ impl WsV2EventType {
     }
   }
 
-  fn from_str_inner<S>(src: S) -> Self
-  where
-    S: AsRef<str> + Into<SmolStr>,
-  {
-    match src.as_ref() {
-      "ORDERBOOKS.SNAPSHOT" => Self::OrderbooksSnapshot,
-      "ORDERBOOKS.DELTA" => Self::OrderbooksDelta,
-      "TRADES" => Self::Trades,
-      "FUNDING_RATES" => Self::FundingRates,
-      "PRICES.MARK" => Self::PricesMark,
-      "PRICES.INDEX" => Self::PricesIndex,
-      "CANDLES" => Self::Candles,
-      "ACCOUNT.POSITION" => Self::AccountPosition,
-      "ACCOUNT.ORDER" => Self::AccountOrder,
-      "ACCOUNT.TRADE" => Self::AccountTrade,
-      "ACCOUNT.BALANCE" => Self::AccountBalance,
-      "ACCOUNT.SPOT_BALANCE" => Self::AccountSpotBalance,
-      "ACCOUNT.DEPOSIT" => Self::AccountDeposit,
-      "ACCOUNT.WITHDRAWAL" => Self::AccountWithdrawal,
-      _ => Self::Other(src.into()),
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "ORDERBOOKS.SNAPSHOT" => Some(Self::OrderbooksSnapshot),
+      "ORDERBOOKS.DELTA" => Some(Self::OrderbooksDelta),
+      "TRADES" => Some(Self::Trades),
+      "FUNDING_RATES" => Some(Self::FundingRates),
+      "PRICES.MARK" => Some(Self::PricesMark),
+      "PRICES.INDEX" => Some(Self::PricesIndex),
+      "CANDLES" => Some(Self::Candles),
+      "ACCOUNT.POSITION" => Some(Self::AccountPosition),
+      "ACCOUNT.ORDER" => Some(Self::AccountOrder),
+      "ACCOUNT.TRADE" => Some(Self::AccountTrade),
+      "ACCOUNT.BALANCE" => Some(Self::AccountBalance),
+      "ACCOUNT.SPOT_BALANCE" => Some(Self::AccountSpotBalance),
+      "ACCOUNT.DEPOSIT" => Some(Self::AccountDeposit),
+      "ACCOUNT.WITHDRAWAL" => Some(Self::AccountWithdrawal),
+      _ => None,
     }
   }
 }

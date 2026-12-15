@@ -6,8 +6,7 @@ use core::{
   str::FromStr,
 };
 
-#[cfg(any(feature = "std", feature = "alloc"))]
-use smol_str::SmolStr;
+use packvec::Utf8Bytes;
 use vitrina::View;
 
 use crate::error::ParseDecimalError;
@@ -156,13 +155,11 @@ impl TryFrom<&str> for Decimal {
   }
 }
 
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-impl TryFrom<SmolStr> for Decimal {
+impl TryFrom<Utf8Bytes> for Decimal {
   type Error = ParseDecimalError;
 
   #[inline]
-  fn try_from(s: SmolStr) -> Result<Self, Self::Error> {
+  fn try_from(s: Utf8Bytes) -> Result<Self, Self::Error> {
     Self::from_str_exact(s.as_str())
   }
 }

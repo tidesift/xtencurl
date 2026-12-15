@@ -1,12 +1,12 @@
 //! Order placement, Stark settlement payloads, order lifecycle read models, mass-cancel
 //! requests, and account trade fills.
 
+use packvec::ThinVec;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use vitrina::View;
 
 use crate::{
-  PackVec,
   decimal::Decimal,
   enums::{
     OrderPriceType, OrderStatus, OrderStatusReason, OrderTpslType, OrderType,
@@ -495,21 +495,21 @@ pub struct MassCancelRequest {
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  order_ids: Option<PackVec<OrderId>>,
+  order_ids: Option<ThinVec<OrderId>>,
   /// Specific client external order IDs to cancel.
   #[view(option, default(value = None), get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  external_order_ids: Option<PackVec<ExternalOrderId>>,
+  external_order_ids: Option<ThinVec<ExternalOrderId>>,
   /// Markets whose open orders should be cancelled.
   #[view(option, default(value = None), get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  markets: Option<PackVec<MarketName>>,
+  markets: Option<ThinVec<MarketName>>,
   /// When `Some(true)`, cancels all open orders across all markets on the account.
   #[view(option, default(value = None))]
   #[cfg_attr(
@@ -523,12 +523,12 @@ impl MassCancelRequest {
   /// Returns `true` if no cancellation filter is active (which the exchange rejects with `1147`).
   #[inline]
   pub fn is_empty_filter(&self) -> bool {
-    self.order_ids.as_ref().is_none_or(PackVec::is_empty)
+    self.order_ids.as_ref().is_none_or(ThinVec::is_empty)
       && self
         .external_order_ids
         .as_ref()
-        .is_none_or(PackVec::is_empty)
-      && self.markets.as_ref().is_none_or(PackVec::is_empty)
+        .is_none_or(ThinVec::is_empty)
+      && self.markets.as_ref().is_none_or(ThinVec::is_empty)
       && !matches!(self.cancel_all, Some(true))
   }
 }

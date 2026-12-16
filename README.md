@@ -31,7 +31,7 @@ Program, and Arc-settled Starknet-compatible signing:
 
 ## Status
 
-**Pre-release (`0.0.1`).** Under active development; the public API may change before `1.0`.
+**Pre-release (`0.0.2`).** Under active development; the public API may change before `1.0`.
 
 ## MSRV
 

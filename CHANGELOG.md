@@ -9,6 +9,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+## 0.0.2 (2026-12-16)
+
 ### Added
 
 - Initialize the three-crate `xtencurl` workspace (`xtencurl-types`, `xtencurl-proto`, `xtencurl`) and CI workflows.

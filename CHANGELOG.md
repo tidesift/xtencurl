@@ -9,6 +9,14 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+### Added
+
+- Implement Layer 1A transport-blind Sans-I/O protocol core in `xtencurl-proto` (`no_std` core + independent `alloc` and `std` tiers, `#![forbid(unsafe_code)]`, zero cryptographic dependencies):
+  - Network environments (`Mainnet` / `Testnet`), SNIP-12 / EIP-712 domain constants, validated `EndpointOptions` / `Endpoints`, mandatory `User-Agent` enforcement, and redacted `ApiKey` / `ApiKeySource` + two-phase `SettlementSigner` boundary traits.
+  - Deterministic rolling-window `RateLimitBudget` and dual-bucket `ExtendedRateLimiter` (`Standard`/`Tier1`/`Tier2`/`Tier3` general REST + dedicated `60 req/min` RFQ order bucket) plus monotonic `NonceGenerator` (`1..=MAX_SAFE_NONCE`) and order/withdrawal/transfer expiration buffer helpers.
+  - 47 typed REST `/api/v1` `HttpOperation`s across public info/vault/interest, Builder Program, private account/balances/positions/orders/trades/funding/fees/leverage, CLOB/RFQ order placement & cancellation, and transfers/withdrawals/bridge, with pluggable `JsonCodec` and envelope decoders handling HTTP 401 empty bodies and HTTP 403 HTML edge rejections.
+  - Transport-blind WebSocket v1 URL-routed (`seq` starting at `1`) and WebSocket v2 multiplexed JSON-RPC 2.0 (`seq` starting at `0`, stringified RPC `"id"` correlation, topic replay, keepalive/silence deadlines) session state machines plus deterministic `L2BookState` (`SNAPSHOT` and cumulative/additive `DELTA` applier).
+
 ## 0.0.2 (2026-12-16)
 
 ### Added

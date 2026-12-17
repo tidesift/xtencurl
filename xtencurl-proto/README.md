@@ -11,7 +11,7 @@
 
 **Transport-blind Sans-I/O protocol core for Extended (XTEN).**
 
-Typed REST operations, cursor pagination, rate-limit tracking, WebSocket v1/v2 state machines, and Starknet SNIP-12 / EIP-712 signing — no sockets, no async runtime, no system clock.
+Typed REST operations, cursor pagination, rate-limit tracking, WebSocket v1/v2 state machines, and two-phase settlement signing boundaries — no sockets, no async runtime, no system clock.
 
 </div>
 

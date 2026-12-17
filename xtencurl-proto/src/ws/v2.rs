@@ -17,6 +17,7 @@ use std::{
   vec::Vec,
 };
 
+use tidecurl_utils::utf8_from_string;
 use vitrina::View;
 use xtencurl_types::{
   ErrorCode, ThinVec, TimestampMs, Utf8Bytes, WsV2EventType, WsV2Method,
@@ -34,7 +35,6 @@ use crate::{
   endpoints::Endpoints,
   error::EncodeError,
   rate_limit::{DEFAULT_WINDOW_MS, RateLimitBudget, RateLimitConfig},
-  utf8_from_string,
   ws::{
     limits::{WsHandshakeRequest, WsSessionConfig},
     v1::WsSequenceGap,
@@ -928,5 +928,7 @@ where
   let encoded = codec
     .encode_vec(&synth)
     .map_err(|_| DecodeError::UnexpectedResponse("failed to normalize single-item WS v2 push"))?;
-  codec.decode_slice(encoded.as_slice())
+  codec
+    .decode_slice(encoded.as_slice())
+    .map_err(DecodeError::from)
 }

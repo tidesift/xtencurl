@@ -186,25 +186,4 @@ impl Network {
   }
 }
 
-/// HTTP request method used by Extended REST `/api/v1` endpoints.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
-#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "UPPERCASE"))]
-pub enum HttpMethod {
-  /// HTTP `GET`.
-  #[view(str = "GET")]
-  Get,
-  /// HTTP `POST`.
-  #[view(str = "POST")]
-  Post,
-  /// HTTP `PATCH`.
-  #[view(str = "PATCH")]
-  Patch,
-  /// HTTP `DELETE`.
-  #[view(str = "DELETE")]
-  Delete,
-  /// HTTP `PUT`.
-  #[view(str = "PUT")]
-  Put,
-}
+pub use tidecurl_utils::HttpMethod;

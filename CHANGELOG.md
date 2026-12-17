@@ -17,6 +17,10 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   - 47 typed REST `/api/v1` `HttpOperation`s across public info/vault/interest, Builder Program, private account/balances/positions/orders/trades/funding/fees/leverage, CLOB/RFQ order placement & cancellation, and transfers/withdrawals/bridge, with pluggable `JsonCodec` and envelope decoders handling HTTP 401 empty bodies and HTTP 403 HTML edge rejections.
   - Transport-blind WebSocket v1 URL-routed (`seq` starting at `1`) and WebSocket v2 multiplexed JSON-RPC 2.0 (`seq` starting at `0`, stringified RPC `"id"` correlation, topic replay, keepalive/silence deadlines) session state machines plus deterministic `L2BookState` (`SNAPSHOT` and cumulative/additive `DELTA` applier).
 
+### Changed
+
+- Adopt `tidecurl-utils` (`0.0.1`) across `xtencurl-proto` for strict RFC 3986 `ValidatedEndpoint` / `EndpointUrlError` URL validation, `HttpMethod`, `EncodedBody`, `HttpStatusError`, `JsonError`, `JsonCodec` / `SerdeJson`, RFC 3986 query/path encoding, HTTP status/whitespace helpers, and `utf8_from_string`, dropping the direct `serde_json` dependency from `xtencurl-proto`.
+
 ## 0.0.2 (2026-12-16)
 
 ### Added

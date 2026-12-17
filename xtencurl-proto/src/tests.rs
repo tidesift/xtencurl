@@ -134,8 +134,8 @@ mod alloc_tests {
   use std::format;
 
   use crate::{
-    ApiKey, ApiKeySource, EndpointOptions, EndpointUrlField, Endpoints, InvalidEndpointUrlReason,
-    Network, OrderSettlementInput,
+    ApiKey, ApiKeySource, EndpointOptions, EndpointUrlError, EndpointUrlField, Endpoints, Network,
+    OrderSettlementInput,
     error::EncodeError,
     http::body::QueryBuilder,
     ws::{
@@ -178,26 +178,49 @@ mod alloc_tests {
       .with_user_agent("my-trading-bot/1.0")
       .resolve()
       .unwrap();
+    assert_eq!(custom.network(), Network::Testnet);
     assert_eq!(custom.rest_base_url(), "http://127.0.0.1:8080");
-    assert_eq!(custom.user_agent(), "my-trading-bot/1.0");
+    assert_eq!(custom.ws_host_url(), "ws://127.0.0.1:8081");
     assert_eq!(custom.ws_v2_rpc_url(), "ws://127.0.0.1:8081/v2/rpc");
+    assert_eq!(custom.rest_endpoint().as_str(), "http://127.0.0.1:8080");
+    assert_eq!(custom.ws_host_endpoint().as_str(), "ws://127.0.0.1:8081");
+    assert_eq!(
+      custom.ws_v2_rpc_endpoint().as_str(),
+      "ws://127.0.0.1:8081/v2/rpc"
+    );
+    assert_eq!(custom.user_agent(), "my-trading-bot/1.0");
+    assert_eq!(
+      Endpoints::default(),
+      EndpointOptions::default().resolve().unwrap()
+    );
 
     let empty_ua = EndpointOptions::default()
       .with_user_agent("   ")
       .resolve()
       .unwrap_err();
     assert_eq!(empty_ua.field(), EndpointUrlField::UserAgent);
-    assert_eq!(empty_ua.reason(), InvalidEndpointUrlReason::Empty);
+    assert_eq!(empty_ua.reason(), EndpointUrlError::Empty);
+
+    let ctrl_ua = EndpointOptions::default()
+      .with_user_agent("bad\nagent")
+      .resolve()
+      .unwrap_err();
+    assert_eq!(ctrl_ua.field(), EndpointUrlField::UserAgent);
+    assert_eq!(ctrl_ua.reason(), EndpointUrlError::InvalidCharacters);
 
     let bad_scheme = EndpointOptions::default()
       .with_rest_base_url("ftp://example.com")
       .resolve()
       .unwrap_err();
     assert_eq!(bad_scheme.field(), EndpointUrlField::RestBaseUrl);
-    assert_eq!(
-      bad_scheme.reason(),
-      InvalidEndpointUrlReason::UnsupportedScheme
-    );
+    assert_eq!(bad_scheme.reason(), EndpointUrlError::UnsupportedScheme);
+
+    let bad_ws_query = EndpointOptions::default()
+      .with_ws_host_url("wss://example.com/ws?token=1")
+      .resolve()
+      .unwrap_err();
+    assert_eq!(bad_ws_query.field(), EndpointUrlField::WsHostUrl);
+    assert_eq!(bad_ws_query.reason(), EndpointUrlError::QueryNotAllowed);
   }
 
   #[test]
@@ -233,10 +256,12 @@ mod alloc_tests {
   fn query_builder_percent_encodes_and_repeats() {
     let mut qb = QueryBuilder::new("/api/v1/info/markets");
     qb.push_many_str("market", ["BTC-USD", "ETH/USD"])
-      .push_opt_display("limit", Some(25u32));
+      .push_opt_str("cursor", Some("c1"))
+      .push_opt_display("limit", Some(25u32))
+      .push_many_display("id", [1u8, 2u8]);
     assert_eq!(
       qb.finish(),
-      "/api/v1/info/markets?market=BTC-USD&market=ETH%2FUSD&limit=25"
+      "/api/v1/info/markets?market=BTC-USD&market=ETH%2FUSD&cursor=c1&limit=25&id=1&id=2"
     );
   }
 
@@ -445,7 +470,7 @@ mod serde_tests {
     let unauth = GetBalance.decode_response(401, b"").unwrap_err();
     assert!(unauth.is_auth_error());
     assert!(
-      matches!(unauth, DecodeError::HttpStatus(ref h) if h.is_unauthorized() && h.is_empty_body())
+      matches!(unauth, DecodeError::HttpStatus(ref h) if h.status() == 401 && h.body().is_empty())
     );
 
     // Quirk #9: HTTP 403 HTML edge proxy rejection (missing User-Agent) -> HttpStatus.
@@ -453,7 +478,7 @@ mod serde_tests {
       .decode_response(403, b"<html><body>403 Forbidden</body></html>")
       .unwrap_err();
     assert!(forbidden.is_auth_error());
-    assert!(matches!(forbidden, DecodeError::HttpStatus(ref h) if h.is_forbidden()));
+    assert!(matches!(forbidden, DecodeError::HttpStatus(ref h) if h.status() == 403));
 
     // Non-2xx JSON ApiError envelope -> structured EnvelopeError::Api.
     let rate_err = GetBalance

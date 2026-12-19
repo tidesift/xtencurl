@@ -69,7 +69,7 @@ jobs:
         run: |
           cargo hack clippy -p xtencurl-types --feature-powerset --exclude-features default --tests --keep-going -- -D warnings
           cargo hack clippy -p xtencurl-proto --feature-powerset --exclude-features default --tests --keep-going -- -D warnings
-          cargo hack clippy -p xtencurl --feature-powerset --exclude-features default --tests --keep-going -- -D warnings
+          cargo hack clippy -p xtencurl --each-feature --exclude-features default --tests --keep-going -- -D warnings
       - name: cargo clippy --workspace --all-features --all-targets
         run: cargo clippy --workspace --all-features --all-targets -- -D warnings
 
@@ -102,7 +102,7 @@ jobs:
         run: |
           cargo hack build -p xtencurl-types --feature-powerset --exclude-features default --keep-going
           cargo hack build -p xtencurl-proto --feature-powerset --exclude-features default --keep-going
-          cargo hack build -p xtencurl --feature-powerset --depth 2 --exclude-features default --keep-going
+          cargo hack build -p xtencurl --each-feature --exclude-features default --keep-going
           cargo build --workspace --all-features --all-targets
 
   test:
@@ -134,7 +134,7 @@ jobs:
         run: |
           cargo hack test -p xtencurl-types --feature-powerset --exclude-features default --keep-going
           cargo hack test -p xtencurl-proto --feature-powerset --exclude-features default --keep-going
-          cargo hack test -p xtencurl --feature-powerset --depth 2 --exclude-features default --keep-going
+          cargo hack test -p xtencurl --each-feature --exclude-features default --keep-going
           cargo test --release --workspace --all-features
       - name: Test documentation examples
         run: cargo test --workspace --all-features --doc

@@ -13,11 +13,20 @@ categories = ["api-bindings", "network-programming", "no-std"]
 [features]
 default = ["std"]
 alloc = ["xtencurl-types/alloc", "xtencurl-proto/alloc"]
-std = ["xtencurl-types/std", "xtencurl-proto/std"]
-serde = ["xtencurl-types/serde", "xtencurl-proto/serde"]
+std = ["xtencurl-types/std", "xtencurl-proto/std", "thiserror/std", "serde?/std"]
+serde = ["xtencurl-types/serde", "xtencurl-proto/serde", "dep:serde"]
 strict-serde = ["serde", "xtencurl-types/strict-serde", "xtencurl-proto/strict-serde"]
+transport = ["dep:tidecurl-transport"]
+ureq = ["transport", "tidecurl-transport?/ureq"]
+reqwest = ["transport", "tidecurl-transport?/reqwest"]
+tungstenite = ["transport", "tidecurl-transport?/tungstenite"]
+tokio-tungstenite = ["transport", "tidecurl-transport?/tokio-tungstenite"]
 
 [dependencies]
+serde = { workspace = true, optional = true }
+thiserror.workspace = true
+tidecurl-transport = { workspace = true, optional = true }
+vitrina.workspace = true
 xtencurl-proto.workspace = true
 xtencurl-types.workspace = true
 

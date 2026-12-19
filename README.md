@@ -25,7 +25,7 @@ Program, and Arc-settled Starknet-compatible signing:
 
 | Crate | Role |
 |-------|------|
-| [`xtencurl`] | Umbrella facade re-exporting `xtencurl-types` and `xtencurl-proto`, plus future HTTP/WebSocket drivers and CLI |
+| [`xtencurl`] | Umbrella facade re-exporting `xtencurl-types`, `xtencurl-proto`, and optional `tidecurl-transport` sync/async HTTP (`ureq` / `reqwest`) and WebSocket v1 & v2 RPC (`tungstenite` / `tokio-tungstenite`) clients |
 | [`xtencurl-proto`] | Transport-blind Sans-I/O protocol core (endpoint resolution, typed REST codecs, cursor pagination, rate-limit tracking, WS v1/v2 state machines, and Starknet SNIP-12 / EIP-712 signing) |
 | [`xtencurl-types`] | Pure `no_std` wire data models and `serde` / `strict-serde` codecs for Extended's REST `/api/v1` and WebSocket v1/v2 APIs |
 

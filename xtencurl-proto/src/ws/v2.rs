@@ -738,7 +738,45 @@ pub fn decode_ws_v2_frame_with<C: JsonCodec>(
   codec: &C,
   text: &str,
 ) -> Result<WsV2InboundFrame, DecodeError> {
-  use serde::Deserialize;
+  use core::fmt;
+  use serde::{
+    Deserialize, Deserializer,
+    de::{IgnoredAny, MapAccess, Visitor},
+  };
+
+  enum PeekError {
+    Text(Utf8Bytes),
+    RpcObject,
+  }
+
+  impl<'de> Deserialize<'de> for PeekError {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      struct PeekErrorVisitor;
+
+      impl<'de> Visitor<'de> for PeekErrorVisitor {
+        type Value = PeekError;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+          formatter.write_str("a WS v2 error string or JSON-RPC error object")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+          Ok(PeekError::Text(Utf8Bytes::copy_from_str(v)))
+        }
+
+        fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+          Ok(PeekError::Text(utf8_from_string(v)))
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+          while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+          Ok(PeekError::RpcObject)
+        }
+      }
+
+      deserializer.deserialize_any(PeekErrorVisitor)
+    }
+  }
 
   #[derive(Deserialize)]
   struct FramePeek {
@@ -747,7 +785,7 @@ pub fn decode_ws_v2_frame_with<C: JsonCodec>(
     #[serde(rename = "type", default)]
     event_type: Option<WsV2EventType>,
     #[serde(default)]
-    error: Option<Utf8Bytes>,
+    error: Option<PeekError>,
     #[serde(default)]
     ts: Option<TimestampMs>,
     #[serde(default)]
@@ -770,7 +808,7 @@ pub fn decode_ws_v2_frame_with<C: JsonCodec>(
     ));
   };
 
-  if let Some(err_text) = peek.error {
+  if let Some(PeekError::Text(err_text)) = peek.error {
     let ts = peek.ts.ok_or(DecodeError::UnexpectedResponse(
       "WS v2 error push missing `ts`",
     ))?;

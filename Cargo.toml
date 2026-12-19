@@ -18,8 +18,8 @@ tidecurl-transport = { version = "0.0.1", default-features = false }
 tidecurl-utils = { version = "0.0.1", default-features = false }
 vitrina = { version = "0.1", default-features = false, features = ["derive"] }
 
-xtencurl-types = { version = "0.0.2", path = "xtencurl-types", default-features = false }
-xtencurl-proto = { version = "0.0.2", path = "xtencurl-proto", default-features = false }
+xtencurl-types = { version = "0.0.3", path = "xtencurl-types", default-features = false }
+xtencurl-proto = { version = "0.0.3", path = "xtencurl-proto", default-features = false }
 
 [workspace.lints.rust]
 rust_2018_idioms = "warn"

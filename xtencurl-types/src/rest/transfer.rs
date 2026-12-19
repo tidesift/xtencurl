@@ -10,7 +10,8 @@ use crate::{
   decimal::Decimal,
   enums::{DepositStatus, WithdrawalStatus},
   ids::{
-    AccountId, AssetName, EvmAddress, Nonce, StarkFeltHex, TimestampMs, TimestampSec, VaultId,
+    AccountId, AssetId, AssetName, EvmAddress, Nonce, StarkFeltHex, TimestampMs, TimestampSec,
+    VaultId,
   },
   rest::order::StarkSignature,
 };
@@ -258,18 +259,31 @@ pub struct BridgeQuote {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct DepositStatusUpdate {
-  /// Deposit identifier string.
+  /// Deposit identifier string (empty when omitted by compact WS stream payloads).
   #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, with = "crate::utils::serde::utf8_str_or_int")
+  )]
   id: Utf8Bytes,
-  /// Credited account identifier.
+  /// Credited account identifier (`0` when omitted by compact WS stream payloads).
+  #[cfg_attr(feature = "serde", serde(default))]
   account_id: AccountId,
-  /// Deposited asset symbol.
+  /// Optional numeric Extended asset identifier (`assetId` on compact WS stream payloads).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  asset_id: Option<AssetId>,
+  /// Deposited asset symbol (empty when omitted by compact WS stream payloads).
+  #[cfg_attr(feature = "serde", serde(default))]
   asset: AssetName,
   /// Deposited amount.
   amount: Decimal,
   /// Current deposit lifecycle status (`CREATED`, `PROCESSED`, `REJECTED`).
   status: DepositStatus,
   /// Update timestamp in Unix **milliseconds**.
+  #[cfg_attr(feature = "serde", serde(default))]
   timestamp: TimestampMs,
   /// Optional on-chain transaction hash.
   #[cfg_attr(
@@ -287,12 +301,24 @@ pub struct DepositStatusUpdate {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct WithdrawalStatusUpdate {
-  /// Withdrawal identifier string.
+  /// Withdrawal identifier string (accepts both string and integer IDs on the wire).
   #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, with = "crate::utils::serde::utf8_str_or_int")
+  )]
   id: Utf8Bytes,
-  /// Debited account identifier.
+  /// Debited account identifier (`0` when omitted by compact WS stream payloads).
+  #[cfg_attr(feature = "serde", serde(default))]
   account_id: AccountId,
-  /// Withdrawn asset symbol.
+  /// Optional numeric Extended asset identifier (`assetId` on compact WS stream payloads).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  asset_id: Option<AssetId>,
+  /// Withdrawn asset symbol (empty when omitted by compact WS stream payloads).
+  #[cfg_attr(feature = "serde", serde(default))]
   asset: AssetName,
   /// Withdrawn amount.
   amount: Decimal,
@@ -304,7 +330,15 @@ pub struct WithdrawalStatusUpdate {
   fee: Option<Decimal>,
   /// Current withdrawal lifecycle status.
   status: WithdrawalStatus,
-  /// Update timestamp in Unix **milliseconds**.
+  /// Optional rejection or status reason string (`reason`).
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  reason: Option<Utf8Bytes>,
+  /// Update timestamp in Unix **milliseconds** (`0` when omitted by compact WS stream payloads).
+  #[cfg_attr(feature = "serde", serde(default))]
   timestamp: TimestampMs,
   /// Optional on-chain transaction hash.
   #[cfg_attr(

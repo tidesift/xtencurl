@@ -264,7 +264,7 @@ pub struct WsPriceData {
 
 /// Wrapper object `{"orders": [...]}` delivered on `ORDER` / `ACCOUNT.ORDER` WebSocket pushes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(get(const, attrs(inline)))]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
@@ -276,7 +276,7 @@ pub struct WsAccountOrdersData {
 
 /// Wrapper object `{"trades": [...]}` delivered on `TRADE` / `ACCOUNT.TRADE` WebSocket pushes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(get(const, attrs(inline)))]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
@@ -288,7 +288,7 @@ pub struct WsAccountTradesData {
 
 /// Wrapper object `{"balance": {...}}` delivered on `BALANCE` / `ACCOUNT.BALANCE` WebSocket pushes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(get(const, attrs(inline)))]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
@@ -299,7 +299,7 @@ pub struct WsAccountBalanceData {
 
 /// Wrapper object `{"positions": [...]}` delivered on `POSITION` / `ACCOUNT.POSITION` pushes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(get(const, attrs(inline)))]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
@@ -312,7 +312,7 @@ pub struct WsAccountPositionsData {
 /// Wrapper object `{"spotBalances": [...]}` delivered on `SPOT_BALANCE` / `ACCOUNT.SPOT_BALANCE`
 /// WebSocket pushes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(get(const, attrs(inline)))]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]

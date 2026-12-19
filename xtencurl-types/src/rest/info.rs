@@ -95,7 +95,8 @@ pub struct MarketStats {
 pub struct MarketStatsRow {
   /// Market symbol.
   market: MarketName,
-  /// Market statistics snapshot.
+  /// Market statistics snapshot (wire key `"stats"`, accepting legacy alias `"marketStats"`).
+  #[cfg_attr(feature = "serde", serde(rename = "stats", alias = "marketStats"))]
   market_stats: MarketStats,
 }
 
@@ -189,6 +190,34 @@ pub struct TradingConfig {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   tick_size: Option<Decimal>,
+  /// Optional hourly funding rate cap.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  hourly_funding_rate_cap: Option<Decimal>,
+  /// Optional market-wide open interest limit.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  open_interest_limit: Option<Decimal>,
+  /// Optional post-withdrawal margin factor.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  post_withdrawal_margin_factor: Option<Decimal>,
+  /// Whether unrealised PnL is withdrawable on this market (`uPnlWithdrawable`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      rename = "uPnlWithdrawable",
+      default,
+      skip_serializing_if = "Option::is_none"
+    )
+  )]
+  u_pnl_withdrawable: Option<bool>,
 }
 
 /// Starknet / Arc L2 settlement asset IDs and fixed-point scaling resolutions for a [`Market`].
@@ -239,6 +268,20 @@ pub struct Market {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   category: Option<Utf8Bytes>,
+  /// Optional market sub-category (for example, `"DeFi"`, `"L1"`).
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  sub_category: Option<Utf8Bytes>,
+  /// Optional human-readable market description (for example, `"Bitcoin"` or `"Aave"`).
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  description: Option<Utf8Bytes>,
   /// Base / synthetic asset symbol.
   asset_name: AssetName,
   /// Display decimal precision of the base asset.
@@ -326,15 +369,51 @@ pub struct Asset {
   id: AssetId,
   /// Asset symbol name (for example, `USD`, `BTCSPOT`, `XVS`).
   name: AssetName,
+  /// Optional canonical wire symbol string (`symbol`).
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  symbol: Option<Utf8Bytes>,
+  /// Optional human-readable asset description.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  description: Option<Utf8Bytes>,
+  /// Optional display name shown in Extended UIs (`uiName`).
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  ui_name: Option<Utf8Bytes>,
   /// Display decimal precision.
   precision: u32,
-  /// Whether the asset is active.
+  /// Whether the asset is active (wire key `"isActive"`, accepting legacy alias `"active"`).
+  #[cfg_attr(feature = "serde", serde(rename = "isActive", alias = "active"))]
   active: bool,
-  /// Whether the asset can serve as collateral.
+  /// Whether the asset is a primary collateral asset.
   is_collateral: bool,
-  /// L2 Stark settlement identifier.
+  /// Whether the asset can be posted as multi-collateral (`canBeUsedAsCollateral`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  can_be_used_as_collateral: Option<bool>,
+  /// L2 Stark settlement identifier (wire key `"starkexId"`, accepting `"settlementExternalId"`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "starkexId", alias = "settlementExternalId")
+  )]
   settlement_external_id: StarkFeltHex,
-  /// Fixed-point L2 settlement resolution.
+  /// Fixed-point L2 settlement resolution (wire key `"starkexResolution"`, accepting `"settlementResolution"`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "starkexResolution", alias = "settlementResolution")
+  )]
   settlement_resolution: u64,
   /// L1 external identifier (empty string `""` on pure perpetual synthetic assets).
   #[view(get(const = false))]
@@ -346,6 +425,18 @@ pub struct Asset {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   l1_resolution: Option<u64>,
+  /// Optional asset metadata version counter.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  version: Option<u32>,
+  /// Optional asset class (`PERPETUAL` or `SPOT`, wire key `"type"`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "type", default, skip_serializing_if = "Option::is_none")
+  )]
+  asset_type: Option<MarketType>,
   /// On-chain 20-byte EVM contract address on Arc (present on Arc-settled spot/collateral assets).
   #[cfg_attr(
     feature = "serde",
@@ -364,12 +455,26 @@ pub struct Asset {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   is_spot: Option<bool>,
+  /// Whether this asset represents an XVS liquidity vault share token (`isVaultShare`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  is_vault_share: Option<bool>,
   /// Optional collateral contribution haircut factor.
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   collateral_factor: Option<Decimal>,
+  /// Collateral risk-factor haircut tiers (`riskFactors`).
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  risk_factors: ThinVec<RiskFactorTier>,
+  /// Available-for-trade haircut tiers (`availableForTradeFactors`).
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  available_for_trade_factors: ThinVec<RiskFactorTier>,
 }
 
 /// Single price level inside a REST [`OrderBookSnapshot`].
@@ -528,8 +633,13 @@ pub struct OpenInterestPoint {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct SystemStatus {
-  /// Exchange operational status string (for example, `"OPERATIONAL"` or `"OK"`).
+  /// Exchange operational status string (wire key `"operationalStatus"`, e.g.
+  /// `"FULLY_OPERATIONAL"`, accepting legacy alias `"status"`).
   #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "operationalStatus", alias = "status")
+  )]
   status: Utf8Bytes,
   /// Optional server timestamp in Unix milliseconds.
   #[cfg_attr(
@@ -546,7 +656,13 @@ pub struct SystemStatus {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct ExchangeSettings {
-  /// Settlement contract address on Starknet / Arc, if exposed.
+  /// Starknet settlement contract address (`starknetContractAddress`), if exposed.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  starknet_contract_address: Option<StarkFeltHex>,
+  /// Legacy StarkEx contract address (`starkExContractAddress`), if exposed.
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
@@ -617,6 +733,18 @@ pub struct StarknetConfig {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct VaultAprBreakdown {
+  /// Base vault APR fraction (`baseApr`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  base_apr: Option<Decimal>,
+  /// Maximum bonus / extra APR fraction (`maxExtraApr`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  max_extra_apr: Option<Decimal>,
   /// APR attributable to trading PnL.
   #[cfg_attr(
     feature = "serde",
@@ -675,7 +803,37 @@ pub struct VaultSummary {
   apr_breakdown: Option<VaultAprBreakdown>,
 }
 
-/// Historical data point returned by `GET /api/v1/vault/public/performance`.
+/// Aggregated XVS liquidity vault performance summary returned by
+/// `GET /api/v1/vault/public/performance?interval=WEEK|MONTH|YEAR|ALL`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct VaultPerformance {
+  /// Cumulative vault PnL over the requested interval.
+  total_pnl: Decimal,
+  /// Annualized percentage return over the requested interval.
+  apr_percentage: Decimal,
+  /// Maximum drawdown observed over the requested interval.
+  max_drawdown: Decimal,
+  /// Gross profit divided by gross loss over the requested interval.
+  profit_factor: Decimal,
+  /// Fraction of profitable periods/trades over the requested interval.
+  win_rate: Decimal,
+  /// Total trading volume over the requested interval.
+  trading_volume: Decimal,
+  /// Sharpe ratio over the requested interval.
+  sharpe_ratio: Decimal,
+  /// Optional component breakdown of vault APR.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  apr_breakdown: Option<VaultAprBreakdown>,
+}
+
+/// Historical data point inside time-series vault performance records.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -698,6 +856,94 @@ pub struct VaultPerformancePoint {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   apr: Option<Decimal>,
+}
+
+/// Kinked utilization-to-rate curve parameters returned by Extended's interest rate endpoints.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct InterestRateCurveParams {
+  /// Current pool utilization ratio (`0..=1`).
+  current_utilization: Decimal,
+  /// Current annualized interest rate.
+  current_rate: Decimal,
+  /// Kink / target utilization ratio.
+  target_utilization: Decimal,
+  /// Minimum base interest rate at zero utilization.
+  min_rate: Decimal,
+  /// Target interest rate at `target_utilization`.
+  target_rate: Decimal,
+  /// Maximum interest rate at full utilization.
+  max_rate: Decimal,
+}
+
+/// Per-asset interest rate curve entry inside [`InterestRateCurveItem`].
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct AssetInterestRateCurve {
+  /// Numeric Extended asset identifier (`assetId`).
+  asset_id: AssetId,
+  /// Kinked utilization-to-rate curve parameters for this asset.
+  curve: InterestRateCurveParams,
+  /// Effective calculated borrow/interest rate for this asset.
+  calculated_rate: Decimal,
+  /// Total amount borrowed for this asset.
+  amount_borrowed: Decimal,
+}
+
+/// Timestamped global and per-asset money-market interest rate curve snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct InterestRateCurveItem {
+  /// Snapshot timestamp in Unix milliseconds.
+  timestamp: TimestampMs,
+  /// Aggregate USD amount borrowed across the global pool.
+  amount_borrowed: Decimal,
+  /// Global utilization-to-rate curve parameters.
+  global_curve: InterestRateCurveParams,
+  /// Per-asset curve entries (`assetCurves`).
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  asset_curves: ThinVec<AssetInterestRateCurve>,
+}
+
+/// Response payload for `GET /api/v1/interest/info/rate-curves?interval=DAY|WEEK|MONTH|YEAR|ALL`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct InterestRateCurvesResponse {
+  /// Historical global and per-asset interest rate curve snapshots (`items`).
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  items: ThinVec<InterestRateCurveItem>,
+}
+
+/// Response payload for `GET /api/v1/interest/info/latest-rate-curves`.
+///
+/// Extended returns `{}` (`item == None`) when no interest rate curve snapshot is active (for
+/// example, on Testnet).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct LatestInterestRateCurveResponse {
+  /// Latest global and per-asset interest rate curve snapshot, if available.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  item: Option<InterestRateCurveItem>,
 }
 
 /// Single utilization-to-rate coordinate on an Extended money market interest rate curve.

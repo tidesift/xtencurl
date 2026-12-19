@@ -503,9 +503,10 @@ mod wire_serde_tests {
       },
       builder::{BuilderDashboard, BuilderTrade},
       info::{
-        Asset, Candle, ExchangeSettings, FundingRatePoint, InterestRateSnapshot, Market,
-        MarketStats, OpenInterestPoint, OrderBookSnapshot, PublicTrade, StarknetConfig,
-        SystemStatus, VaultPerformancePoint, VaultSummary,
+        Asset, Candle, ExchangeSettings, FundingRatePoint, InterestRateCurvesResponse,
+        InterestRateSnapshot, LatestInterestRateCurveResponse, Market, MarketStats, MarketStatsRow,
+        OpenInterestPoint, OrderBookSnapshot, PublicTrade, StarknetConfig, SystemStatus,
+        VaultPerformance, VaultPerformancePoint, VaultSummary,
       },
       order::{
         AccountTrade, ConditionalTrigger, CreateOrderRfq, LimitOrderSettlement, MassCancelRequest,
@@ -861,12 +862,96 @@ mod wire_serde_tests {
     )
     .unwrap();
     let _status: SystemStatus = serde_json::from_str(r#"{"status":"OPERATIONAL"}"#).unwrap();
+    let live_status: SystemStatus =
+      serde_json::from_str(r#"{"operationalStatus":"FULLY_OPERATIONAL"}"#).unwrap();
+    assert_eq!(live_status.status(), "FULLY_OPERATIONAL");
     let _settings: ExchangeSettings =
       serde_json::from_str(r#"{"maxBuilderFeeRate":"0.0012"}"#).unwrap();
+    let live_settings: ExchangeSettings = serde_json::from_str(
+      r#"{"starknetContractAddress":"0x062da0780fae50d68cecaa5a051606dc21217ba290969b302db4dd99d2e9b470"}"#,
+    )
+    .unwrap();
+    assert!(live_settings.starknet_contract_address().is_some());
     let _sn: StarknetConfig = serde_json::from_str(
       r#"{"name":"Perpetuals","version":"v0","chainId":"SN_MAIN","revision":1}"#,
     )
     .unwrap();
+    let live_perf: VaultPerformance = serde_json::from_str(
+      r#"{
+        "totalPnl": "35860.612439",
+        "aprPercentage": "0.0890",
+        "maxDrawdown": "0.0003",
+        "profitFactor": "67.1859",
+        "winRate": "0.9585",
+        "tradingVolume": "6297018.53342",
+        "sharpeRatio": "1.22",
+        "aprBreakdown": { "baseApr": "0.0352", "maxExtraApr": "0.0538" }
+      }"#,
+    )
+    .unwrap();
+    assert_eq!(
+      live_perf.apr_breakdown().unwrap().base_apr().unwrap(),
+      Decimal::from_str("0.0352").unwrap()
+    );
+    let live_latest_empty: LatestInterestRateCurveResponse = serde_json::from_str("{}").unwrap();
+    assert!(live_latest_empty.item().is_none());
+    let live_curves: InterestRateCurvesResponse = serde_json::from_str(
+      r#"{
+        "items": [{
+          "timestamp": 1797667200000,
+          "amountBorrowed": "121919.368023",
+          "globalCurve": {
+            "currentUtilization": "0.003553",
+            "currentRate": "0.014955",
+            "targetUtilization": "0.10",
+            "minRate": "0.0144",
+            "targetRate": "0.03",
+            "maxRate": "3.600001"
+          },
+          "assetCurves": [{
+            "assetId": 94,
+            "curve": {
+              "currentUtilization": "0.117706",
+              "currentRate": "0",
+              "targetUtilization": "1",
+              "minRate": "0",
+              "targetRate": "0",
+              "maxRate": "0"
+            },
+            "calculatedRate": "0",
+            "amountBorrowed": "4038810.20351"
+          }]
+        }]
+      }"#,
+    )
+    .unwrap();
+    assert_eq!(live_curves.items().len(), 1);
+    assert_eq!(live_curves.items()[0].asset_curves().len(), 1);
+    let live_stats_row: MarketStatsRow = serde_json::from_str(
+      r#"{
+        "market": "BTC-USD",
+        "stats": {
+          "dailyVolume": "100",
+          "dailyVolumeBase": "1",
+          "dailyPriceChange": "0",
+          "dailyPriceChangePercentage": "0",
+          "dailyLow": "100",
+          "dailyHigh": "100",
+          "lastPrice": "100",
+          "askPrice": "101",
+          "bidPrice": "99",
+          "markPrice": "100",
+          "indexPrice": "100",
+          "fundingRate": "0",
+          "nextFundingRate": 0,
+          "openInterest": "100",
+          "openInterestBase": "1",
+          "deleverageLevels": { "shortPositions": [], "longPositions": [] }
+        }
+      }"#,
+    )
+    .unwrap();
+    assert_eq!(live_stats_row.market().as_str(), "BTC-USD");
   }
 
   #[test]
@@ -1301,11 +1386,51 @@ mod wire_serde_tests {
         .unwrap();
     assert_eq!(ping_rt.method(), WsV2Method::Ping);
 
-    let unsub_req = WsV2Request::unsubscribe(WsV2RpcId::new(4), "orderbooks.1.BTC-USD");
+    let unsub_req = WsV2Request::unsubscribe(
+      WsV2RpcId::new(4),
+      WsV2SubscribeParams::Orderbooks(
+        WsV2OrderbooksSelector::new()
+          .with_market(MarketName::from("BTC-USD"))
+          .with_depth(WsV2BookDepth::Top),
+      ),
+    );
     let unsub_rt: WsV2Request =
       serde_json::from_str(&serde_json::to_string(&unsub_req).unwrap()).unwrap();
     assert_eq!(unsub_rt, unsub_req);
     assert_eq!(unsub_rt.method(), WsV2Method::Unsubscribe);
+
+    // JSON-RPC parse error omits `id`.
+    let parse_err: WsV2Response =
+      serde_json::from_str(r#"{"error":{"code":-32700,"message":"Parse error"},"jsonrpc":"2.0"}"#)
+        .unwrap();
+    assert!(parse_err.is_error());
+    assert_eq!(parse_err.id(), WsV2RpcId::new(0));
+
+    // WS v2 ACCOUNT.* nested `isSnapshot` and wrapped `deposit` / `withdrawal` payloads.
+    let nested_dep: WsV2AccountMessage = serde_json::from_str(
+      r#"{
+        "type": "ACCOUNT.DEPOSIT",
+        "data": {
+          "isSnapshot": true,
+          "deposit": {
+            "assetId": 1,
+            "amount": "100.0",
+            "timestamp": 1797008400700,
+            "status": "PROCESSED"
+          }
+        },
+        "error": null,
+        "ts": 1797008400701,
+        "seq": 2,
+        "subscription": "account.42"
+      }"#,
+    )
+    .unwrap();
+    assert!(nested_dep.is_snapshot());
+    assert_eq!(
+      nested_dep.payload().unwrap_deposit_ref().asset_id(),
+      Some(crate::AssetId::new(1))
+    );
 
     let list_req = WsV2Request::list_subscriptions(WsV2RpcId::new(5));
     let list_rt: WsV2Request =

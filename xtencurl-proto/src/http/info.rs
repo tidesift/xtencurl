@@ -8,9 +8,9 @@ use xtencurl_types::{
   AssetName, CandleInterval, CandleType, Cursor, Decimal, MarketName, MarketStatus, MarketType,
   OpenInterestInterval, ThinVec, TimestampMs, Utf8Bytes,
   rest::info::{
-    Asset, Candle, ExchangeSettings, FundingRatePoint, InterestRateSnapshot, Market, MarketStats,
-    MarketStatsRow, OpenInterestPoint, OrderBookSnapshot, PublicTrade, StarknetConfig,
-    SystemStatus, VaultPerformancePoint, VaultSummary,
+    Asset, Candle, ExchangeSettings, FundingRatePoint, InterestRateCurvesResponse,
+    LatestInterestRateCurveResponse, Market, MarketStats, MarketStatsRow, OpenInterestPoint,
+    OrderBookSnapshot, PublicTrade, StarknetConfig, SystemStatus, VaultPerformance, VaultSummary,
   },
 };
 
@@ -599,17 +599,17 @@ impl HttpOperation for GetVaultSummary {
   }
 }
 
-/// `GET /api/v1/vault/public/performance` — public XVS liquidity vault historical performance series.
+/// `GET /api/v1/vault/public/performance` — public XVS liquidity vault performance summary.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, View)]
 #[view(new(attrs(inline)), with(attrs(inline)), get(attrs(inline)))]
 pub struct GetVaultPerformance {
-  /// Optional chart interval string (for example, `"1d"`, `"7d"`, `"30d"`, `"all"`).
+  /// Performance window (`"WEEK"`, `"MONTH"`, `"YEAR"`, or `"ALL"`).
   #[view(option, default(value = None))]
   interval: Option<Utf8Bytes>,
 }
 
 impl HttpOperation for GetVaultPerformance {
-  type Response = ThinVec<VaultPerformancePoint>;
+  type Response = VaultPerformance;
   const METHOD: HttpMethod = HttpMethod::Get;
 
   #[cfg(feature = "serde")]
@@ -640,6 +640,9 @@ impl HttpOperation for GetVaultPerformance {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, View)]
 #[view(new(attrs(inline)), with(attrs(inline)), get(attrs(inline)))]
 pub struct GetInterestRateCurves {
+  /// Lookback interval (`"DAY"`, `"WEEK"`, `"MONTH"`, `"YEAR"`, or `"ALL"`).
+  #[view(option, default(value = None))]
+  interval: Option<Utf8Bytes>,
   /// Optional asset symbol filter (`asset=...`).
   #[view(option, default(value = None))]
   asset: Option<AssetName>,
@@ -655,13 +658,14 @@ pub struct GetInterestRateCurves {
 }
 
 impl HttpOperation for GetInterestRateCurves {
-  type Response = ThinVec<InterestRateSnapshot>;
+  type Response = InterestRateCurvesResponse;
   const METHOD: HttpMethod = HttpMethod::Get;
 
   #[cfg(feature = "serde")]
   fn encode_request_with<C: JsonCodec>(&self, _codec: &C) -> Result<EncodedRequest, EncodeError> {
     let mut qb = QueryBuilder::new("/api/v1/interest/info/rate-curves");
-    qb.push_opt_str("asset", self.asset.as_ref().map(AssetName::as_str))
+    qb.push_opt_str("interval", self.interval.as_ref().map(Utf8Bytes::as_str))
+      .push_opt_str("asset", self.asset.as_ref().map(AssetName::as_str))
       .push_opt_display("startTime", self.start_time)
       .push_opt_display("endTime", self.end_time)
       .push_opt_display("limit", self.limit);
@@ -695,7 +699,7 @@ pub struct GetLatestInterestRateCurves {
 }
 
 impl HttpOperation for GetLatestInterestRateCurves {
-  type Response = ThinVec<InterestRateSnapshot>;
+  type Response = LatestInterestRateCurveResponse;
   const METHOD: HttpMethod = HttpMethod::Get;
 
   #[cfg(feature = "serde")]

@@ -1,0 +1,118 @@
+name: Testnet Account Live
+
+# Dedicated authenticated Extended Testnet live wire verification lane.
+#
+# Security design:
+# - Runs ONLY on `main`, `workflow_dispatch`, or `schedule` inside the protected `testnet-live`
+#   GitHub Environment — NEVER on fork PRs.
+# - Serialized via `concurrency` (`cancel-in-progress: false`) to prevent nonce/order races.
+# - Tier 1 uses `XTENCURL_TESTNET_API_KEY` to verify all authenticated private REST read endpoints,
+#   private WebSocket v1 `/account`, and zero-side-effect mutations (`MassCancelOrders`,
+#   `SetDeadMansSwitch::disable`) under `strict-serde`.
+# - Tier 2 (optional, enabled automatically when `XTENCURL_TESTNET_STARK_PRIVATE_KEY` is configured)
+#   mints a signed far-from-market Post-Only Testnet limit buy order via `ci/mint_testnet_order.py`
+#   and executes `PlaceOrder` -> `GetOrdersByExternalId` / `GetOpenOrders` ->
+#   `CancelOrderByExternalId` through `xtencurl`'s `UreqHttpClient` under `strict-serde`.
+# - If `XTENCURL_TESTNET_API_KEY` is not configured in `testnet-live`, the job skips cleanly.
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'COPYRIGHT'
+      - 'LICENSE-*'
+      - '**.txt'
+  workflow_dispatch:
+  schedule:
+    # Weekly on Sunday at 04:27 UTC alongside the public live wire check.
+    - cron: '27 4 * * 0'
+
+concurrency:
+  group: xtencurl-testnet-live
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  testnet-live:
+    name: testnet-live
+    runs-on: ubuntu-latest
+    environment: testnet-live
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check testnet-live environment configuration
+        id: check-env
+        env:
+          HAS_API_KEY: ${{ secrets.XTENCURL_TESTNET_API_KEY != '' }}
+          HAS_STARK_KEY: ${{ secrets.XTENCURL_TESTNET_STARK_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_API_KEY" != "true" ]; then
+            echo "::notice::Testnet live account checks skipped — configure secret XTENCURL_TESTNET_API_KEY in the 'testnet-live' GitHub Environment to enable Tier 1 (and optionally XTENCURL_TESTNET_STARK_PRIVATE_KEY to enable Tier 2 signed order lifecycle)."
+            echo "tier1=false" >> "$GITHUB_OUTPUT"
+            echo "tier2=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "tier1=true" >> "$GITHUB_OUTPUT"
+            if [ "$HAS_STARK_KEY" = "true" ]; then
+              echo "tier2=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice::Tier 2 signed order lifecycle skipped — configure secret XTENCURL_TESTNET_STARK_PRIVATE_KEY in 'testnet-live' to enable it."
+              echo "tier2=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Cache cargo build and registry
+        if: steps.check-env.outputs.tier1 == 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-testnet-live-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-testnet-live-
+
+      - name: Install Rust
+        if: steps.check-env.outputs.tier1 == 'true'
+        run: rustup update stable --no-self-update && rustup default stable
+
+      - name: Tier 1 — authenticated Testnet REST, private WS v1, and safe writes
+        if: steps.check-env.outputs.tier1 == 'true'
+        env:
+          RUST_BACKTRACE: '0'
+          XTENCURL_TESTNET_API_KEY: ${{ secrets.XTENCURL_TESTNET_API_KEY }}
+        run: |
+          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier1_testnet_private_read_and_safe_write_strict_serde -- --ignored --test-threads=1 --nocapture
+
+      - name: Install x10-python-trading-starknet external signer helper
+        if: steps.check-env.outputs.tier2 == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/x10-venv"
+          "$RUNNER_TEMP/x10-venv/bin/pip" install --quiet --no-cache-dir x10-python-trading-starknet
+
+      - name: Mint signed far-from-market Testnet Post-Only order
+        if: steps.check-env.outputs.tier2 == 'true'
+        env:
+          XTENCURL_TESTNET_API_KEY: ${{ secrets.XTENCURL_TESTNET_API_KEY }}
+          XTENCURL_TESTNET_STARK_PRIVATE_KEY: ${{ secrets.XTENCURL_TESTNET_STARK_PRIVATE_KEY }}
+          XTENCURL_TESTNET_VAULT_ID: ${{ vars.XTENCURL_TESTNET_VAULT_ID || secrets.XTENCURL_TESTNET_VAULT_ID }}
+          XTENCURL_TESTNET_STARK_PUBLIC_KEY: ${{ vars.XTENCURL_TESTNET_STARK_PUBLIC_KEY }}
+        run: |
+          "$RUNNER_TEMP/x10-venv/bin/python" -B ci/mint_testnet_order.py
+
+      - name: Tier 2 — live Testnet signed Post-Only order placement & cancel lifecycle
+        if: steps.check-env.outputs.tier2 == 'true'
+        env:
+          RUST_BACKTRACE: '0'
+          XTENCURL_TESTNET_API_KEY: ${{ secrets.XTENCURL_TESTNET_API_KEY }}
+        run: |
+          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier2_testnet_signed_order_lifecycle_strict_serde -- --ignored --test-threads=1 --nocapture

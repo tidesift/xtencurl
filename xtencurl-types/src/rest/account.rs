@@ -22,10 +22,12 @@ use crate::{
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct AccountInfo {
-  /// Account identifier.
+  /// Account identifier (accepts both `"accountId"` and `"id"`).
+  #[cfg_attr(feature = "serde", serde(alias = "id"))]
   account_id: AccountId,
   /// Human-readable account label / description.
   #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
   description: Utf8Bytes,
   /// Zero-based sub-account index (up to 10 sub-accounts per wallet).
   account_index: u32,
@@ -160,6 +162,12 @@ pub struct Balance {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct SpotBalance {
+  /// Owning account identifier, when included by the endpoint or stream.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  account_id: Option<AccountId>,
   /// Spot asset symbol (for example, `BTCSPOT`, `ETHSPOT`, `XTENSPOT`).
   asset: AssetName,
   /// Total held spot asset balance.
@@ -294,6 +302,18 @@ pub struct Position {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   sl_limit_price: Option<Decimal>,
+  /// Optional position-level take-profit price (`tpPrice`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  tp_price: Option<Decimal>,
+  /// Optional position-level stop-loss price (`slPrice`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  sl_price: Option<Decimal>,
   /// Auto-deleveraging indicator quintile (`0..=5`).
   #[cfg_attr(
     feature = "serde",
@@ -470,7 +490,11 @@ pub struct AssetOperation {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   fee: Option<Decimal>,
-  /// Asset symbol.
+  /// Asset symbol or numeric asset ID (accepts both `"USD"` and integer asset IDs on the wire).
+  #[cfg_attr(
+    feature = "serde",
+    serde(with = "crate::utils::serde::asset_name_or_id")
+  )]
   asset: AssetName,
   /// Operation timestamp in Unix milliseconds.
   time: TimestampMs,

@@ -388,14 +388,24 @@ pub struct Order {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   status_reason: Option<OrderStatusReason>,
-  /// Limit or order price.
-  price: Decimal,
+  /// Limit or order price (`None` for standalone position-level TP/SL orders).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  price: Option<Decimal>,
   /// Volume-weighted average fill price, if any quantity has executed.
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   average_price: Option<Decimal>,
+  /// Optional initial RFQ quote-walk start price (`rfqStartPrice`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  rfq_start_price: Option<Decimal>,
   /// Original order quantity in base units.
   qty: Decimal,
   /// Filled quantity so far in base units.
@@ -404,10 +414,22 @@ pub struct Order {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   filled_qty: Option<Decimal>,
+  /// Cancelled quantity in base units, if reported.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  cancelled_qty: Option<Decimal>,
   /// Whether the order is reduce-only.
   reduce_only: bool,
   /// Whether the order is post-only.
   post_only: bool,
+  /// Whether the order is a chase order (`chaseOrder`), if reported.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  chase_order: Option<bool>,
   /// Cumulative fee paid on fills (`payedFee` on Extended's wire schema).
   #[cfg_attr(
     feature = "serde",

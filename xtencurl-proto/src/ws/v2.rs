@@ -418,14 +418,17 @@ impl WsV2RpcSession {
   /// Returns `true` if the topic was previously registered as desired.
   pub fn unsubscribe(&mut self, topic_id: &str) -> bool {
     let key = Utf8Bytes::copy_from_str(topic_id);
-    let existed = self.desired.remove(&key).is_some();
-    let was_confirmed = self.confirmed.remove(&key);
-    if self.state.is_connected() && (existed || was_confirmed) {
+    let removed = self.desired.remove(&key);
+    let _ = self.confirmed.remove(&key);
+    let existed = removed.is_some();
+    if self.state.is_connected()
+      && let Some(params) = removed
+    {
       let id = self.alloc_rpc_id();
+      self.pending.insert(id, PendingRpc::Unsubscribe(key));
       self
-        .pending
-        .insert(id, PendingRpc::Unsubscribe(key.clone()));
-      self.outbound.push_back(WsV2Request::unsubscribe(id, key));
+        .outbound
+        .push_back(WsV2Request::unsubscribe(id, params));
     }
     existed
   }

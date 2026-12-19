@@ -1,0 +1,90 @@
+name: Live Public Wire
+
+# Zero-secret live REST and WebSocket wire verification under `strict-serde`.
+#
+# Runs against both Extended Testnet and Mainnet public endpoints to catch schema drift, new
+# fields, and WebSocket v1 / v2 RPC framing changes before changes are merged or released.
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'COPYRIGHT'
+      - 'LICENSE-*'
+      - '**.txt'
+  pull_request:
+    paths-ignore:
+      - 'COPYRIGHT'
+      - 'LICENSE-*'
+      - '**.txt'
+  workflow_dispatch:
+  schedule:
+    # Weekly on Sunday at 03:27 UTC to catch upstream schema drift promptly.
+    - cron: '27 3 * * 0'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -C debuginfo=0 -C codegen-units=16
+  RUST_BACKTRACE: 1
+
+jobs:
+  live-public:
+    name: live-public (${{ matrix.network }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - network: testnet
+            # Extended Sepolia Testnet currently serves public REST and WS v1 streams (WS v2
+            # `/v2/rpc` returns HTTP 404 on Testnet).
+            run_ws_v2: 'false'
+          - network: mainnet
+            # Mainnet serves public REST, WS v1 streams, and WS v2 `/v2/rpc`.
+            run_ws_v2: 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo build and registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-live-public-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-live-public-
+
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+
+      - name: Tier 0 — public REST strict-serde wire checks (${{ matrix.network }})
+        env:
+          XTENCURL_LIVE_ENV: ${{ matrix.network }}
+        run: |
+          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier0_public_rest_strict_serde -- --ignored --test-threads=1 --nocapture
+
+      - name: Tier 0 — public WS v1 strict-serde wire checks (${{ matrix.network }})
+        env:
+          XTENCURL_LIVE_ENV: ${{ matrix.network }}
+        run: |
+          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier0_public_ws_v1_strict_serde -- --ignored --test-threads=1 --nocapture
+
+      - name: Tier 0 — public WS v2 RPC strict-serde wire checks (${{ matrix.network }})
+        if: matrix.run_ws_v2 == 'true'
+        env:
+          XTENCURL_LIVE_ENV: ${{ matrix.network }}
+        run: |
+          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier0_public_ws_v2_strict_serde -- --ignored --test-threads=1 --nocapture

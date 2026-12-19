@@ -19,10 +19,18 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 - Implement Layer 2 HTTP and WebSocket clients in `xtencurl` built on `tidecurl-transport` (`0.0.1`), gated behind optional features (`transport`, `ureq`, `reqwest`, `tungstenite`, `tokio-tungstenite`):
   - `xtencurl::http`: `SyncHttpClient<T>`, `AsyncHttpClient<T>`, `UreqHttpClient`, `ReqwestHttpClient`, `build_raw_request`, and `HttpClientError<E>` with automatic `User-Agent` attachment and redacted `X-Api-Key` headers.
   - `xtencurl::ws`: `SyncWsV2Client<T>`, `AsyncWsV2Client<T>`, `SyncWsV1Client<T>`, `AsyncWsV1Client<T>`, concrete `Tungstenite*` / `TokioTungstenite*` aliases, `WsClientOptions`, `build_connect_options`, and `WsClientError<E>` with automatic RFC 6455 Ping/Pong handling and monotonic keepalive/silence timers.
+- Add live wire integration suite (`xtencurl/tests/live_wire.rs`), `.github/workflows/live-public.yml` (Tier 0 zero-secret Testnet & Mainnet public REST/WS verification under `strict-serde`), `.github/workflows/testnet-live.yml` (Tier 1 authenticated Testnet reads, private WS v1 `/account`, and safe writes; optional Tier 2 signed far-from-market Post-Only order lifecycle via `ci/mint_testnet_order.py`).
 
 ### Changed
 
 - Adopt `tidecurl-utils` (`0.0.1`) across `xtencurl-proto` for strict RFC 3986 `ValidatedEndpoint` / `EndpointUrlError` URL validation, `HttpMethod`, `EncodedBody`, `HttpStatusError`, `JsonError`, `JsonCodec` / `SerdeJson`, RFC 3986 query/path encoding, HTTP status/whitespace helpers, and `utf8_from_string`, dropping the direct `serde_json` dependency from `xtencurl-proto`.
+
+### Fixed
+
+- Align `xtencurl-types` and `xtencurl-proto` with live Extended Mainnet and Testnet wire schemas under `strict-serde`:
+  - `SystemStatus` (`operationalStatus`), `ExchangeSettings` (`starknetContractAddress`), `Market` (`subCategory`, `description`), `TradingConfig` (`hourlyFundingRateCap`, `openInterestLimit`, `postWithdrawalMarginFactor`, `uPnlWithdrawable`), `MarketStatsRow` (`stats`), `Asset` (`isActive`, `starkexId`, `starkexResolution`, `symbol`, `description`, `uiName`, `version`, `type`, `canBeUsedAsCollateral`, `isVaultShare`, `riskFactors`, `availableForTradeFactors`), `VaultAprBreakdown` (`baseApr`, `maxExtraApr`), `VaultPerformance`, and `InterestRateCurvesResponse` / `LatestInterestRateCurveResponse`.
+  - `AccountInfo` (`id` alias), `SpotBalance` (`accountId`), `Position` (`tpPrice`, `slPrice`), `Order` (optional `price`, `rfqStartPrice`, `cancelledQty`, `chaseOrder`), `AssetOperation` (string or numeric `asset`), and compact WS `DepositStatusUpdate` / `WithdrawalStatusUpdate` payloads.
+  - WebSocket v2 `/v2/rpc` `unsubscribe` now sends the `{scope, selector}` parameter object expected by Extended's server, `WsV2Response` accepts omitted/`null` `id` on JSON-RPC parse errors (`-32700`), and `WsV2AccountMessage` accepts `isSnapshot` and wrapped `deposit`/`withdrawal` inside `data`.
 
 ## 0.0.2 (2026-12-16)
 

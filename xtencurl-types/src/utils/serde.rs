@@ -191,6 +191,106 @@ pub(crate) mod nonce_as_int {
   }
 }
 
+/// Serializes an [`AssetName`](crate::ids::AssetName) as a JSON string and deserializes from
+/// either a JSON string (`"USD"`) or unsigned integer asset ID (`1`).
+pub(crate) mod asset_name_or_id {
+  use super::*;
+  use crate::ids::AssetName;
+
+  struct AssetNameOrIdVisitor;
+
+  impl Visitor<'_> for AssetNameOrIdVisitor {
+    type Value = AssetName;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+      formatter.write_str("an asset symbol string or numeric asset id")
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+      Ok(AssetName::from(value))
+    }
+
+    fn visit_string<E: Error>(self, value: String) -> Result<Self::Value, E> {
+      Ok(AssetName::from(value))
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+      Ok(AssetName::from(std::format!("{value}")))
+    }
+
+    fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+      if value < 0 {
+        return Err(E::custom(format_args!("negative asset id `{value}`")));
+      }
+      Ok(AssetName::from(std::format!("{value}")))
+    }
+  }
+
+  #[inline]
+  pub(crate) fn serialize<S: Serializer>(
+    value: &AssetName,
+    serializer: S,
+  ) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(value.as_str())
+  }
+
+  #[inline]
+  pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+    deserializer: D,
+  ) -> Result<AssetName, D::Error> {
+    deserializer.deserialize_any(AssetNameOrIdVisitor)
+  }
+}
+
+/// Serializes a [`Utf8Bytes`](packvec::Utf8Bytes) identifier as a JSON string and deserializes
+/// from either a JSON string (`"wd-1"`) or an integer (`42`).
+pub(crate) mod utf8_str_or_int {
+  use packvec::Utf8Bytes;
+
+  use super::*;
+
+  struct Utf8StrOrIntVisitor;
+
+  impl Visitor<'_> for Utf8StrOrIntVisitor {
+    type Value = Utf8Bytes;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+      formatter.write_str("a string or integer identifier")
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+      Ok(Utf8Bytes::copy_from_str(value))
+    }
+
+    fn visit_string<E: Error>(self, value: String) -> Result<Self::Value, E> {
+      Ok(crate::utf8_from_string(value))
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+      Ok(crate::utf8_from_string(std::format!("{value}")))
+    }
+
+    fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+      Ok(crate::utf8_from_string(std::format!("{value}")))
+    }
+  }
+
+  #[inline]
+  pub(crate) fn serialize<S: Serializer>(
+    value: &Utf8Bytes,
+    serializer: S,
+  ) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(value.as_str())
+  }
+
+  #[inline]
+  pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+    deserializer: D,
+  ) -> Result<Utf8Bytes, D::Error> {
+    deserializer.deserialize_any(Utf8StrOrIntVisitor)
+  }
+}
+
 /// Owned value buffer used only when a JSON object places a discriminator-dependent payload
 /// (`data`, `selector`, `params`) before its tag (`type`, `scope`, `method`).
 ///

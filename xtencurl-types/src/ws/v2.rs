@@ -498,16 +498,10 @@ const _: () = {
 };
 
 /// Unsubscription parameters for WS v2 `method: "unsubscribe"`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(attrs(inline)), get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
-pub struct WsV2UnsubscribeParams {
-  /// Canonical topic subscription ID (for example, `"orderbooks.1.BTC-USD"`).
-  #[view(new(into), get(const = false))]
-  subscription: Utf8Bytes,
-}
+///
+/// Extended's `/stream.extended.exchange/v2/rpc` endpoint takes the exact same
+/// `{"scope": ..., "selector": ...}` object for `unsubscribe` as for `subscribe`.
+pub type WsV2UnsubscribeParams = WsV2SubscribeParams;
 
 /// Typed JSON-RPC 2.0 request payload for [`WsV2Request`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
@@ -517,7 +511,7 @@ pub enum WsV2RequestParams {
   /// Subscribe to a topic (`method: "subscribe"`).
   Subscribe(WsV2SubscribeParams),
   /// Unsubscribe from a topic (`method: "unsubscribe"`).
-  Unsubscribe(WsV2UnsubscribeParams),
+  Unsubscribe(WsV2SubscribeParams),
   /// Application-level ping (`method: "ping"`).
   Ping,
   /// List active subscriptions (`method: "list-subscriptions"`).
@@ -544,12 +538,12 @@ impl WsV2Request {
     }
   }
 
-  /// Creates an `unsubscribe` JSON-RPC request for `subscription`.
+  /// Creates an `unsubscribe` JSON-RPC request matching `params`.
   #[inline]
-  pub fn unsubscribe(id: WsV2RpcId, subscription: impl Into<Utf8Bytes>) -> Self {
+  pub const fn unsubscribe(id: WsV2RpcId, params: WsV2SubscribeParams) -> Self {
     Self {
       id,
-      params: WsV2RequestParams::Unsubscribe(WsV2UnsubscribeParams::new(subscription)),
+      params: WsV2RequestParams::Unsubscribe(params),
     }
   }
 
@@ -777,10 +771,17 @@ pub struct WsV2RpcError {
   message: Utf8Bytes,
 }
 
+#[cfg(feature = "serde")]
+fn deserialize_rpc_id_or_default<'de, D: serde::Deserializer<'de>>(
+  deserializer: D,
+) -> Result<WsV2RpcId, D::Error> {
+  Option::<WsV2RpcId>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
 /// Server-to-client JSON-RPC 2.0 acknowledgement or error response on `/v2/rpc`.
 ///
-/// Accepts stringified `"id": "1"` as returned by Extended's production server as well as numeric
-/// `"id": 1`.
+/// Accepts stringified `"id": "1"` as returned by Extended's production server, numeric `"id": 1`,
+/// and omitted or `null` `"id"` (defaulting to `WsV2RpcId(0)`) on JSON-RPC parse errors (`-32700`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -790,7 +791,11 @@ pub struct WsV2Response {
   /// JSON-RPC protocol version (`"2.0"`).
   #[view(get(const = false))]
   jsonrpc: Utf8Bytes,
-  /// Correlated request identifier (deserializes both `"1"` and `1`).
+  /// Correlated request identifier (deserializes `"1"`, `1`, or omitted/`null` -> `0`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, deserialize_with = "deserialize_rpc_id_or_default")
+  )]
   id: WsV2RpcId,
   /// Present on successful RPC calls.
   #[cfg_attr(
@@ -951,7 +956,13 @@ const _: () = {
     ser::SerializeMap,
   };
 
-  use crate::utils::serde::BufferedValue;
+  use crate::{
+    rest::{
+      account::{Balance, Position, SpotBalance},
+      order::{AccountTrade, Order},
+    },
+    utils::serde::BufferedValue,
+  };
 
   const ACCOUNT_V2_VARIANTS: &[&str] = &[
     "ACCOUNT.POSITION",
@@ -963,24 +974,137 @@ const _: () = {
     "ACCOUNT.WITHDRAWAL",
   ];
 
+  #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+  struct WireV2Positions {
+    #[serde(default)]
+    is_snapshot: Option<bool>,
+    positions: ThinVec<Position>,
+  }
+
+  #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+  struct WireV2Orders {
+    #[serde(default)]
+    is_snapshot: Option<bool>,
+    orders: ThinVec<Order>,
+  }
+
+  #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+  struct WireV2Trades {
+    #[serde(default)]
+    is_snapshot: Option<bool>,
+    trades: ThinVec<AccountTrade>,
+  }
+
+  #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+  struct WireV2Balance {
+    #[serde(default)]
+    is_snapshot: Option<bool>,
+    balance: Balance,
+  }
+
+  #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+  struct WireV2SpotBalances {
+    #[serde(default)]
+    is_snapshot: Option<bool>,
+    spot_balances: ThinVec<SpotBalance>,
+  }
+
+  #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+  struct WrappedV2Deposit {
+    #[serde(default)]
+    is_snapshot: Option<bool>,
+    deposit: DepositStatusUpdate,
+  }
+
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum WireV2Deposit {
+    Wrapped(WrappedV2Deposit),
+    Flat(DepositStatusUpdate),
+  }
+
+  #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+  struct WrappedV2Withdrawal {
+    #[serde(default)]
+    is_snapshot: Option<bool>,
+    withdrawal: WithdrawalStatusUpdate,
+  }
+
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum WireV2Withdrawal {
+    Wrapped(WrappedV2Withdrawal),
+    Flat(WithdrawalStatusUpdate),
+  }
+
   fn decode_buffered_account_payload<E: DeError>(
     tag: &str,
     raw: BufferedValue,
-  ) -> Result<WsV2AccountPayload, E> {
+  ) -> Result<(WsV2AccountPayload, Option<bool>), E> {
     match tag {
-      "ACCOUNT.POSITION" => Ok(WsV2AccountPayload::Position(raw.deserialize_into()?)),
-      "ACCOUNT.ORDER" => Ok(WsV2AccountPayload::Order(raw.deserialize_into()?)),
-      "ACCOUNT.TRADE" => Ok(WsV2AccountPayload::Trade(raw.deserialize_into()?)),
-      "ACCOUNT.BALANCE" => Ok(WsV2AccountPayload::Balance(Box::new(
-        raw.deserialize_into()?,
-      ))),
-      "ACCOUNT.SPOT_BALANCE" => Ok(WsV2AccountPayload::SpotBalance(raw.deserialize_into()?)),
-      "ACCOUNT.DEPOSIT" => Ok(WsV2AccountPayload::Deposit(Box::new(
-        raw.deserialize_into()?,
-      ))),
-      "ACCOUNT.WITHDRAWAL" => Ok(WsV2AccountPayload::Withdrawal(Box::new(
-        raw.deserialize_into()?,
-      ))),
+      "ACCOUNT.POSITION" => {
+        let w: WireV2Positions = raw.deserialize_into()?;
+        Ok((
+          WsV2AccountPayload::Position(WsAccountPositionsData::new(w.positions)),
+          w.is_snapshot,
+        ))
+      }
+      "ACCOUNT.ORDER" => {
+        let w: WireV2Orders = raw.deserialize_into()?;
+        Ok((
+          WsV2AccountPayload::Order(WsAccountOrdersData::new(w.orders)),
+          w.is_snapshot,
+        ))
+      }
+      "ACCOUNT.TRADE" => {
+        let w: WireV2Trades = raw.deserialize_into()?;
+        Ok((
+          WsV2AccountPayload::Trade(WsAccountTradesData::new(w.trades)),
+          w.is_snapshot,
+        ))
+      }
+      "ACCOUNT.BALANCE" => {
+        let w: WireV2Balance = raw.deserialize_into()?;
+        Ok((
+          WsV2AccountPayload::Balance(Box::new(WsAccountBalanceData::new(w.balance))),
+          w.is_snapshot,
+        ))
+      }
+      "ACCOUNT.SPOT_BALANCE" => {
+        let w: WireV2SpotBalances = raw.deserialize_into()?;
+        Ok((
+          WsV2AccountPayload::SpotBalance(WsAccountSpotBalancesData::new(w.spot_balances)),
+          w.is_snapshot,
+        ))
+      }
+      "ACCOUNT.DEPOSIT" => match raw.deserialize_into::<WireV2Deposit, E>()? {
+        WireV2Deposit::Wrapped(w) => Ok((
+          WsV2AccountPayload::Deposit(Box::new(w.deposit)),
+          w.is_snapshot,
+        )),
+        WireV2Deposit::Flat(d) => Ok((WsV2AccountPayload::Deposit(Box::new(d)), None)),
+      },
+      "ACCOUNT.WITHDRAWAL" => match raw.deserialize_into::<WireV2Withdrawal, E>()? {
+        WireV2Withdrawal::Wrapped(w) => Ok((
+          WsV2AccountPayload::Withdrawal(Box::new(w.withdrawal)),
+          w.is_snapshot,
+        )),
+        WireV2Withdrawal::Flat(d) => Ok((WsV2AccountPayload::Withdrawal(Box::new(d)), None)),
+      },
       other => Err(E::unknown_variant(other, ACCOUNT_V2_VARIANTS)),
     }
   }
@@ -1033,6 +1157,7 @@ const _: () = {
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
           let mut kind: Option<Utf8Bytes> = None;
           let mut payload: Option<WsV2AccountPayload> = None;
+          let mut inner_is_snapshot: Option<bool> = None;
           let mut raw_data: Option<BufferedValue> = None;
           let mut is_snapshot: Option<bool> = None;
           let mut ts: Option<TimestampMs> = None;
@@ -1054,21 +1179,66 @@ const _: () = {
                   return Err(A::Error::duplicate_field("data"));
                 }
                 if let Some(ref tag) = kind {
-                  let parsed = match tag.as_str() {
-                    "ACCOUNT.POSITION" => WsV2AccountPayload::Position(map.next_value()?),
-                    "ACCOUNT.ORDER" => WsV2AccountPayload::Order(map.next_value()?),
-                    "ACCOUNT.TRADE" => WsV2AccountPayload::Trade(map.next_value()?),
-                    "ACCOUNT.BALANCE" => WsV2AccountPayload::Balance(Box::new(map.next_value()?)),
-                    "ACCOUNT.SPOT_BALANCE" => WsV2AccountPayload::SpotBalance(map.next_value()?),
-                    "ACCOUNT.DEPOSIT" => WsV2AccountPayload::Deposit(Box::new(map.next_value()?)),
-                    "ACCOUNT.WITHDRAWAL" => {
-                      WsV2AccountPayload::Withdrawal(Box::new(map.next_value()?))
+                  let (parsed, nested_snap) = match tag.as_str() {
+                    "ACCOUNT.POSITION" => {
+                      let w: WireV2Positions = map.next_value()?;
+                      (
+                        WsV2AccountPayload::Position(WsAccountPositionsData::new(w.positions)),
+                        w.is_snapshot,
+                      )
                     }
+                    "ACCOUNT.ORDER" => {
+                      let w: WireV2Orders = map.next_value()?;
+                      (
+                        WsV2AccountPayload::Order(WsAccountOrdersData::new(w.orders)),
+                        w.is_snapshot,
+                      )
+                    }
+                    "ACCOUNT.TRADE" => {
+                      let w: WireV2Trades = map.next_value()?;
+                      (
+                        WsV2AccountPayload::Trade(WsAccountTradesData::new(w.trades)),
+                        w.is_snapshot,
+                      )
+                    }
+                    "ACCOUNT.BALANCE" => {
+                      let w: WireV2Balance = map.next_value()?;
+                      (
+                        WsV2AccountPayload::Balance(Box::new(WsAccountBalanceData::new(w.balance))),
+                        w.is_snapshot,
+                      )
+                    }
+                    "ACCOUNT.SPOT_BALANCE" => {
+                      let w: WireV2SpotBalances = map.next_value()?;
+                      (
+                        WsV2AccountPayload::SpotBalance(WsAccountSpotBalancesData::new(
+                          w.spot_balances,
+                        )),
+                        w.is_snapshot,
+                      )
+                    }
+                    "ACCOUNT.DEPOSIT" => match map.next_value::<WireV2Deposit>()? {
+                      WireV2Deposit::Wrapped(w) => (
+                        WsV2AccountPayload::Deposit(Box::new(w.deposit)),
+                        w.is_snapshot,
+                      ),
+                      WireV2Deposit::Flat(d) => (WsV2AccountPayload::Deposit(Box::new(d)), None),
+                    },
+                    "ACCOUNT.WITHDRAWAL" => match map.next_value::<WireV2Withdrawal>()? {
+                      WireV2Withdrawal::Wrapped(w) => (
+                        WsV2AccountPayload::Withdrawal(Box::new(w.withdrawal)),
+                        w.is_snapshot,
+                      ),
+                      WireV2Withdrawal::Flat(d) => {
+                        (WsV2AccountPayload::Withdrawal(Box::new(d)), None)
+                      }
+                    },
                     other => {
                       return Err(A::Error::unknown_variant(other, ACCOUNT_V2_VARIANTS));
                     }
                   };
                   payload = Some(parsed);
+                  inner_is_snapshot = nested_snap;
                 } else {
                   raw_data = Some(map.next_value()?);
                 }
@@ -1134,13 +1304,15 @@ const _: () = {
           }
 
           let kind = kind.ok_or_else(|| A::Error::missing_field("type"))?;
-          let payload = match (payload, raw_data) {
-            (Some(p), None) => p,
+          let (payload, nested_snap) = match (payload, raw_data) {
+            (Some(p), None) => (p, inner_is_snapshot),
             (None, Some(raw)) => decode_buffered_account_payload(kind.as_str(), raw)?,
             (None, None) => return Err(A::Error::missing_field("data")),
             (Some(_), Some(_)) => unreachable!(),
           };
-          let is_snapshot = is_snapshot.ok_or_else(|| A::Error::missing_field("isSnapshot"))?;
+          let is_snapshot = is_snapshot
+            .or(nested_snap)
+            .ok_or_else(|| A::Error::missing_field("isSnapshot"))?;
           let ts = ts.ok_or_else(|| A::Error::missing_field("ts"))?;
           let seq = seq.ok_or_else(|| A::Error::missing_field("seq"))?;
           let subscription = subscription.ok_or_else(|| A::Error::missing_field("subscription"))?;

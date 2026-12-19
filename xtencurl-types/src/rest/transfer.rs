@@ -291,6 +291,12 @@ pub struct DepositStatusUpdate {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   transaction_hash: Option<StarkFeltHex>,
+  /// Whether this deposit was created as part of an account or chain migration (`isMigration`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  is_migration: Option<bool>,
 }
 
 /// Account withdrawal status push delivered on WebSocket v1 `WITHDRAWAL` and WS v2

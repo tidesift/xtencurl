@@ -59,6 +59,12 @@ pub struct AccountInfo {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   api_key_id: Option<u64>,
+  /// Optional index used to derive the sub-account's Stark key from the parent wallet.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  account_index_for_key_generation: Option<u32>,
 }
 
 /// Request payload for `PATCH /api/v1/user/account/info`.
@@ -148,6 +154,12 @@ pub struct Balance {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   collateral_reserved_for_spot_orders: Option<Decimal>,
+  /// Optional account health score (`0..=1`, where `1` is the healthiest).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  account_health: Option<Decimal>,
   /// Last update timestamp in Unix **milliseconds**.
   updated_time: TimestampMs,
 }
@@ -278,6 +290,12 @@ pub struct Position {
   mid_price_unrealised_pnl: Option<Decimal>,
   /// Cumulative realised PnL for this position.
   realised_pnl: Decimal,
+  /// Cumulative funding fee paid for this position, if reported.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  paid_funding_fee: Option<Decimal>,
   /// Attached position-level take-profit trigger price.
   #[cfg_attr(
     feature = "serde",
@@ -420,6 +438,12 @@ pub struct FundingPayment {
   side: PositionSide,
   /// Position size settled.
   size: Decimal,
+  /// Position notional value at funding settlement time, if reported.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  value: Option<Decimal>,
   /// Mark price used for settlement.
   mark_price: Decimal,
   /// Applied hourly funding rate.
@@ -474,14 +498,25 @@ pub struct LeverageSetting {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct AssetOperation {
-  /// Operation identifier string.
+  /// Operation identifier string (accepts both string and integer IDs on the wire).
   #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(with = "crate::utils::serde::utf8_str_or_int")
+  )]
   id: Utf8Bytes,
   /// Operation classification (`DEPOSIT`, `WITHDRAWAL`, `TRANSFER`, `CLAIM`, etc.).
   #[cfg_attr(feature = "serde", serde(rename = "type"))]
   operation_type: AssetOperationType,
   /// Lifecycle status of the operation.
   status: AssetOperationStatus,
+  /// Optional rejection or status reason string (`statusReason`).
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  status_reason: Option<Utf8Bytes>,
   /// Asset amount transferred.
   amount: Decimal,
   /// Optional bridge or network fee charged.
@@ -519,6 +554,22 @@ pub struct AssetOperation {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   chain: Option<Utf8Bytes>,
+  /// Optional secondary amount for two-asset operations (for example, vault share transactions).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  amount2: Option<Decimal>,
+  /// Optional secondary asset symbol or numeric ID corresponding to `amount2`.
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_asset_name_or_id"
+    )
+  )]
+  asset2: Option<AssetName>,
 }
 
 /// Maker / referral rebate statistics returned by `GET /api/v1/user/rebates/stats`.
@@ -536,6 +587,48 @@ pub struct RebatesStats {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   rebates_rate: Option<Decimal>,
+  /// Current effective maker rebate rate on RWA markets (`rwaRebatesRate`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  rwa_rebates_rate: Option<Decimal>,
+  /// Current effective maker rebate rate on spot markets (`spotRebatesRate`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  spot_rebates_rate: Option<Decimal>,
+  /// Account's maker volume share (`makerShare`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  maker_share: Option<Decimal>,
+  /// Maker volume share required for the next rebate tier (`nextTierMakerShare`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  next_tier_maker_share: Option<Decimal>,
+  /// Rebate rate for the next maker share tier (`nextTierRebateRate`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  next_tier_rebate_rate: Option<Decimal>,
+  /// RWA market rebate rate for the next maker share tier (`nextTierRwaRebateRate`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  next_tier_rwa_rebate_rate: Option<Decimal>,
+  /// Spot market rebate rate for the next maker share tier (`nextTierSpotRebateRate`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  next_tier_spot_rebate_rate: Option<Decimal>,
   /// Account's maker market share fraction.
   #[cfg_attr(
     feature = "serde",

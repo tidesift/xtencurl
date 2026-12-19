@@ -398,6 +398,52 @@ const _: () = {
     "WITHDRAWAL",
   ];
 
+  #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+  struct WrappedV1Deposit {
+    deposit: DepositStatusUpdate,
+  }
+
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum WireV1Deposit {
+    Wrapped(WrappedV1Deposit),
+    Flat(DepositStatusUpdate),
+  }
+
+  impl WireV1Deposit {
+    fn into_inner(self) -> DepositStatusUpdate {
+      match self {
+        Self::Wrapped(w) => w.deposit,
+        Self::Flat(d) => d,
+      }
+    }
+  }
+
+  #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+  struct WrappedV1Withdrawal {
+    withdrawal: WithdrawalStatusUpdate,
+  }
+
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum WireV1Withdrawal {
+    Wrapped(WrappedV1Withdrawal),
+    Flat(WithdrawalStatusUpdate),
+  }
+
+  impl WireV1Withdrawal {
+    fn into_inner(self) -> WithdrawalStatusUpdate {
+      match self {
+        Self::Wrapped(w) => w.withdrawal,
+        Self::Flat(w) => w,
+      }
+    }
+  }
+
   fn decode_buffered_event<E: DeError>(tag: &str, raw: BufferedValue) -> Result<WsAccountEvent, E> {
     match tag {
       "ORDER" => Ok(WsAccountEvent::Order(raw.deserialize_into()?)),
@@ -405,9 +451,11 @@ const _: () = {
       "BALANCE" => Ok(WsAccountEvent::Balance(Box::new(raw.deserialize_into()?))),
       "POSITION" => Ok(WsAccountEvent::Position(raw.deserialize_into()?)),
       "SPOT_BALANCE" => Ok(WsAccountEvent::SpotBalance(raw.deserialize_into()?)),
-      "DEPOSIT" => Ok(WsAccountEvent::Deposit(Box::new(raw.deserialize_into()?))),
+      "DEPOSIT" => Ok(WsAccountEvent::Deposit(Box::new(
+        raw.deserialize_into::<WireV1Deposit, E>()?.into_inner(),
+      ))),
       "WITHDRAWAL" => Ok(WsAccountEvent::Withdrawal(Box::new(
-        raw.deserialize_into()?,
+        raw.deserialize_into::<WireV1Withdrawal, E>()?.into_inner(),
       ))),
       other => Err(E::unknown_variant(other, ACCOUNT_EVENT_VARIANTS)),
     }
@@ -484,8 +532,12 @@ const _: () = {
                     "BALANCE" => WsAccountEvent::Balance(Box::new(map.next_value()?)),
                     "POSITION" => WsAccountEvent::Position(map.next_value()?),
                     "SPOT_BALANCE" => WsAccountEvent::SpotBalance(map.next_value()?),
-                    "DEPOSIT" => WsAccountEvent::Deposit(Box::new(map.next_value()?)),
-                    "WITHDRAWAL" => WsAccountEvent::Withdrawal(Box::new(map.next_value()?)),
+                    "DEPOSIT" => WsAccountEvent::Deposit(Box::new(
+                      map.next_value::<WireV1Deposit>()?.into_inner(),
+                    )),
+                    "WITHDRAWAL" => WsAccountEvent::Withdrawal(Box::new(
+                      map.next_value::<WireV1Withdrawal>()?.into_inner(),
+                    )),
                     other => {
                       return Err(A::Error::unknown_variant(other, ACCOUNT_EVENT_VARIANTS));
                     }

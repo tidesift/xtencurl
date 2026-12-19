@@ -959,6 +959,14 @@ pub enum OrderStatusReason {
   ReduceOnlyMode,
   /// Market trading is currently off (`"TRADING_OFF_MODE"`).
   TradingOffMode,
+  /// Account has negative equity (`"NEGATIVE_EQUITY"`).
+  NegativeEquity,
+  /// Account is currently under liquidation (`"ACCOUNT_LIQUIDATION"`).
+  AccountLiquidation,
+  /// Reduce-only order cancelled because the position was fully closed (`"POSITION_FULLY_CLOSED"`).
+  PositionFullyClosed,
+  /// Order request expired before processing (`"EXPIRED_REQUEST"`).
+  ExpiredRequest,
   /// Unrecognized wire value (rejected under `strict-serde`).
   Other(Utf8Bytes),
 }
@@ -994,6 +1002,10 @@ impl OrderStatusReason {
       Self::PostOnlyMode => "POST_ONLY_MODE",
       Self::ReduceOnlyMode => "REDUCE_ONLY_MODE",
       Self::TradingOffMode => "TRADING_OFF_MODE",
+      Self::NegativeEquity => "NEGATIVE_EQUITY",
+      Self::AccountLiquidation => "ACCOUNT_LIQUIDATION",
+      Self::PositionFullyClosed => "POSITION_FULLY_CLOSED",
+      Self::ExpiredRequest => "EXPIRED_REQUEST",
       Self::Other(s) => s.as_str(),
     }
   }
@@ -1025,6 +1037,10 @@ impl OrderStatusReason {
       "POST_ONLY_MODE" => Some(Self::PostOnlyMode),
       "REDUCE_ONLY_MODE" => Some(Self::ReduceOnlyMode),
       "TRADING_OFF_MODE" => Some(Self::TradingOffMode),
+      "NEGATIVE_EQUITY" => Some(Self::NegativeEquity),
+      "ACCOUNT_LIQUIDATION" => Some(Self::AccountLiquidation),
+      "POSITION_FULLY_CLOSED" => Some(Self::PositionFullyClosed),
+      "EXPIRED_REQUEST" => Some(Self::ExpiredRequest),
       _ => None,
     }
   }
@@ -1097,6 +1113,10 @@ pub enum TradeType {
   Liquidation,
   /// Auto-deleveraging fill (`"DELEVERAGE"`).
   Deleverage,
+  /// Position force-closed by Extended (`"FORCE_CLOSE"`).
+  ForceClose,
+  /// Migration conversion of a spot stablecoin balance into the collateral asset (`"CONVERSION"`).
+  Conversion,
   /// Unrecognized wire value (rejected under `strict-serde`).
   Other(Utf8Bytes),
 }
@@ -1110,6 +1130,8 @@ impl TradeType {
       Self::Trade => "TRADE",
       Self::Liquidation => "LIQUIDATION",
       Self::Deleverage => "DELEVERAGE",
+      Self::ForceClose => "FORCE_CLOSE",
+      Self::Conversion => "CONVERSION",
       Self::Other(s) => s.as_str(),
     }
   }
@@ -1119,6 +1141,8 @@ impl TradeType {
       "TRADE" => Some(Self::Trade),
       "LIQUIDATION" => Some(Self::Liquidation),
       "DELEVERAGE" => Some(Self::Deleverage),
+      "FORCE_CLOSE" => Some(Self::ForceClose),
+      "CONVERSION" => Some(Self::Conversion),
       _ => None,
     }
   }
@@ -1240,6 +1264,14 @@ pub enum AssetOperationType {
   SlowWithdrawal,
   /// Testnet faucet / reward claim (`"CLAIM"`).
   Claim,
+  /// Deposit into the XVS liquidity vault (`"VAULT_DEPOSIT"`).
+  VaultDeposit,
+  /// Withdrawal from the XVS liquidity vault (`"VAULT_WITHDRAWAL"`).
+  VaultWithdrawal,
+  /// Liquidation of XVS liquidity vault shares (`"VAULT_SHARES_LIQUIDATION"`).
+  VaultSharesLiquidation,
+  /// Extended Builder Program rebate payout (`"BUILDER_REBATE"`).
+  BuilderRebate,
   /// Unrecognized wire value (rejected under `strict-serde`).
   Other(Utf8Bytes),
 }
@@ -1256,6 +1288,10 @@ impl AssetOperationType {
       Self::FastWithdrawal => "FAST_WITHDRAWAL",
       Self::SlowWithdrawal => "SLOW_WITHDRAWAL",
       Self::Claim => "CLAIM",
+      Self::VaultDeposit => "VAULT_DEPOSIT",
+      Self::VaultWithdrawal => "VAULT_WITHDRAWAL",
+      Self::VaultSharesLiquidation => "VAULT_SHARES_LIQUIDATION",
+      Self::BuilderRebate => "BUILDER_REBATE",
       Self::Other(s) => s.as_str(),
     }
   }
@@ -1268,6 +1304,10 @@ impl AssetOperationType {
       "FAST_WITHDRAWAL" => Some(Self::FastWithdrawal),
       "SLOW_WITHDRAWAL" => Some(Self::SlowWithdrawal),
       "CLAIM" => Some(Self::Claim),
+      "VAULT_DEPOSIT" => Some(Self::VaultDeposit),
+      "VAULT_WITHDRAWAL" => Some(Self::VaultWithdrawal),
+      "VAULT_SHARES_LIQUIDATION" => Some(Self::VaultSharesLiquidation),
+      "BUILDER_REBATE" => Some(Self::BuilderRebate),
       _ => None,
     }
   }
@@ -1335,7 +1375,8 @@ impl AssetOperationStatus {
 #[cfg(any(feature = "std", feature = "alloc"))]
 open_str_enum_impls!(AssetOperationStatus, "an asset operation status string");
 
-/// Extended account status (`"ACTIVE"`, `"FROZEN"`, `"SUSPENDED"`).
+/// Extended account or margin status (`"ACTIVE"`, `"FROZEN"`, `"SUSPENDED"`, `"INACTIVE"`,
+/// `"MARGIN_CALL"`, `"LIQUIDATING"`, `"UNKNOWN"`).
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
@@ -1348,6 +1389,14 @@ pub enum AccountStatus {
   Frozen,
   /// Suspended account (`"SUSPENDED"`).
   Suspended,
+  /// Inactive account (`"INACTIVE"`).
+  Inactive,
+  /// Account in margin call (`"MARGIN_CALL"`).
+  MarginCall,
+  /// Account undergoing liquidation (`"LIQUIDATING"`).
+  Liquidating,
+  /// Unknown account margin status (`"UNKNOWN"`).
+  Unknown,
   /// Unrecognized wire value (rejected under `strict-serde`).
   Other(Utf8Bytes),
 }
@@ -1361,6 +1410,10 @@ impl AccountStatus {
       Self::Active => "ACTIVE",
       Self::Frozen => "FROZEN",
       Self::Suspended => "SUSPENDED",
+      Self::Inactive => "INACTIVE",
+      Self::MarginCall => "MARGIN_CALL",
+      Self::Liquidating => "LIQUIDATING",
+      Self::Unknown => "UNKNOWN",
       Self::Other(s) => s.as_str(),
     }
   }
@@ -1370,6 +1423,10 @@ impl AccountStatus {
       "ACTIVE" => Some(Self::Active),
       "FROZEN" => Some(Self::Frozen),
       "SUSPENDED" => Some(Self::Suspended),
+      "INACTIVE" => Some(Self::Inactive),
+      "MARGIN_CALL" => Some(Self::MarginCall),
+      "LIQUIDATING" => Some(Self::Liquidating),
+      "UNKNOWN" => Some(Self::Unknown),
       _ => None,
     }
   }

@@ -17,11 +17,11 @@ use xtencurl_types::{
     ParseEnumError,
   },
   rest::{
-    account::{AccountInfo, AssetOperation},
+    account::{AccountInfo, AssetOperation, Balance, FundingPayment, Position, RebatesStats},
     builder::BuilderConfig,
     info::TradingConfig,
-    order::{NewOrderRequest, StarkSettlement},
-    transfer::TransferRequest,
+    order::{AccountTrade, NewOrderRequest, Order, StarkSettlement},
+    transfer::{DepositStatusUpdate, TransferRequest},
   },
   ws::{
     v1::{WsV1AccountMessage, WsV1CandlesStream, WsV1Envelope, WsV1OrderbooksStream, WsV1Stream},
@@ -377,9 +377,20 @@ fn open_enums_exhaustive_variants_and_serde() {
       ("POST_ONLY_MODE", OrderStatusReason::PostOnlyMode),
       ("REDUCE_ONLY_MODE", OrderStatusReason::ReduceOnlyMode),
       ("TRADING_OFF_MODE", OrderStatusReason::TradingOffMode),
+      ("NEGATIVE_EQUITY", OrderStatusReason::NegativeEquity),
+      ("ACCOUNT_LIQUIDATION", OrderStatusReason::AccountLiquidation),
+      (
+        "POSITION_FULLY_CLOSED",
+        OrderStatusReason::PositionFullyClosed,
+      ),
+      ("EXPIRED_REQUEST", OrderStatusReason::ExpiredRequest),
     ],
     "SOME_NEW_REASON",
   );
+  assert!(OrderStatusReason::NegativeEquity.is_negative_equity());
+  assert!(OrderStatusReason::AccountLiquidation.is_account_liquidation());
+  assert!(OrderStatusReason::PositionFullyClosed.is_position_fully_closed());
+  assert!(OrderStatusReason::ExpiredRequest.is_expired_request());
   check_open_enum(
     &[
       ("UNKNOWN", TriggerPriceType::Unknown),
@@ -395,9 +406,13 @@ fn open_enums_exhaustive_variants_and_serde() {
       ("TRADE", TradeType::Trade),
       ("LIQUIDATION", TradeType::Liquidation),
       ("DELEVERAGE", TradeType::Deleverage),
+      ("FORCE_CLOSE", TradeType::ForceClose),
+      ("CONVERSION", TradeType::Conversion),
     ],
     "SETTLEMENT",
   );
+  assert!(TradeType::ForceClose.is_force_close());
+  assert!(TradeType::Conversion.is_conversion());
   check_open_enum(
     &[
       ("CREATED", DepositStatus::Created),
@@ -424,9 +439,20 @@ fn open_enums_exhaustive_variants_and_serde() {
       ("FAST_WITHDRAWAL", AssetOperationType::FastWithdrawal),
       ("SLOW_WITHDRAWAL", AssetOperationType::SlowWithdrawal),
       ("CLAIM", AssetOperationType::Claim),
+      ("VAULT_DEPOSIT", AssetOperationType::VaultDeposit),
+      ("VAULT_WITHDRAWAL", AssetOperationType::VaultWithdrawal),
+      (
+        "VAULT_SHARES_LIQUIDATION",
+        AssetOperationType::VaultSharesLiquidation,
+      ),
+      ("BUILDER_REBATE", AssetOperationType::BuilderRebate),
     ],
     "AIRDROP",
   );
+  assert!(AssetOperationType::VaultDeposit.is_vault_deposit());
+  assert!(AssetOperationType::VaultWithdrawal.is_vault_withdrawal());
+  assert!(AssetOperationType::VaultSharesLiquidation.is_vault_shares_liquidation());
+  assert!(AssetOperationType::BuilderRebate.is_builder_rebate());
   check_open_enum(
     &[
       ("UNKNOWN", AssetOperationStatus::Unknown),
@@ -444,9 +470,17 @@ fn open_enums_exhaustive_variants_and_serde() {
       ("ACTIVE", AccountStatus::Active),
       ("FROZEN", AccountStatus::Frozen),
       ("SUSPENDED", AccountStatus::Suspended),
+      ("INACTIVE", AccountStatus::Inactive),
+      ("MARGIN_CALL", AccountStatus::MarginCall),
+      ("LIQUIDATING", AccountStatus::Liquidating),
+      ("UNKNOWN", AccountStatus::Unknown),
     ],
     "CLOSED",
   );
+  assert!(AccountStatus::Inactive.is_inactive());
+  assert!(AccountStatus::MarginCall.is_margin_call());
+  assert!(AccountStatus::Liquidating.is_liquidating());
+  assert!(AccountStatus::Unknown.is_unknown());
   check_open_enum(
     &[
       ("SNAPSHOT", WsOrderBookEventType::Snapshot),
@@ -763,6 +797,34 @@ fn ws_v1_paths_all_variants_and_account_events_roundtrip_and_errors() {
     let rt: WsV1AccountMessage =
       serde_json::from_str(&serde_json::to_string(&m1).unwrap()).unwrap();
     assert_eq!(rt, m1);
+  }
+
+  // Wrapped WS v1 DEPOSIT / WITHDRAWAL envelopes (live docs wire format) in forward & reversed order.
+  for (tag, wrapped_data) in [
+    (
+      "DEPOSIT",
+      r#"{"deposit":{"assetId":1,"amount":"100","timestamp":1715886400000,"status":"PROCESSED","isMigration":false}}"#,
+    ),
+    (
+      "WITHDRAWAL",
+      r#"{"withdrawal":{"id":1784963886257016832,"assetId":1,"amount":"100","status":"IN_PROGRESS"}}"#,
+    ),
+  ] {
+    let fwd = format!(r#"{{"type":"{tag}","data":{wrapped_data},"ts":1715886400000,"seq":2}}"#);
+    let rev = format!(r#"{{"data":{wrapped_data},"seq":2,"ts":1715886400000,"type":"{tag}"}}"#);
+    let m1: WsV1AccountMessage = serde_json::from_str(&fwd).unwrap();
+    let m2: WsV1AccountMessage = serde_json::from_str(&rev).unwrap();
+    assert_eq!(m1, m2);
+    assert_eq!(m1.event().wire_type(), tag);
+    if tag == "DEPOSIT" {
+      let dep = m1.event().unwrap_deposit_ref();
+      assert_eq!(dep.asset_id(), Some(AssetId::new(1)));
+      assert_eq!(dep.is_migration(), Some(false));
+    } else {
+      let wd = m1.event().unwrap_withdrawal_ref();
+      assert_eq!(wd.id(), "1784963886257016832");
+      assert_eq!(wd.asset_id(), Some(AssetId::new(1)));
+    }
   }
 
   // Error branches on WsV1AccountMessage.
@@ -1185,4 +1247,320 @@ fn serde_helper_edge_cases_and_buffered_value_types() {
   .unwrap();
   assert_eq!(op.operation_type(), &AssetOperationType::Claim);
   let _ = ThinVec::<u8>::empty();
+}
+
+#[test]
+fn private_rest_and_ws_optional_fields_roundtrip() {
+  // AccountInfo: accountIndexForKeyGeneration omitted vs populated (and roundtrip).
+  let ai_omitted: AccountInfo = serde_json::from_str(
+    r#"{"accountId":42,"description":"Main","accountIndex":0,"status":"ACTIVE","l2Key":"0x1","l2Vault":"10001"}"#,
+  )
+  .unwrap();
+  assert_eq!(ai_omitted.account_index_for_key_generation(), None);
+  let ai_omitted_json = serde_json::to_string(&ai_omitted).unwrap();
+  assert!(!ai_omitted_json.contains("accountIndexForKeyGeneration"));
+  assert_eq!(
+    serde_json::from_str::<AccountInfo>(&ai_omitted_json).unwrap(),
+    ai_omitted
+  );
+
+  let ai_populated: AccountInfo = serde_json::from_str(
+    r#"{
+      "id": 999,
+      "description": "Vault Balance",
+      "accountIndex": 1001,
+      "status": "ACTIVE",
+      "l2Key": "0x123",
+      "l2Vault": "999",
+      "bridgeStarknetAddress": "0xabc",
+      "clientId": 77,
+      "apiKeyId": 88,
+      "accountIndexForKeyGeneration": 0
+    }"#,
+  )
+  .unwrap();
+  assert_eq!(ai_populated.account_id(), AccountId::new(999));
+  assert_eq!(ai_populated.account_index(), 1001);
+  assert_eq!(ai_populated.account_index_for_key_generation(), Some(0));
+  let ai_pop_json = serde_json::to_string(&ai_populated).unwrap();
+  assert!(ai_pop_json.contains(r#""accountIndexForKeyGeneration":0"#));
+  assert_eq!(
+    serde_json::from_str::<AccountInfo>(&ai_pop_json).unwrap(),
+    ai_populated
+  );
+
+  // Balance: accountHealth omitted vs populated, plus newly documented AccountStatus variants.
+  let bal_omitted: Balance = serde_json::from_str(
+    r#"{"collateralName":"USDC","balance":"100","equity":"100","availableForTrade":"90","availableForWithdrawal":"80","unrealisedPnl":"0","initialMargin":"10","marginRatio":"0.1","updatedTime":1701563440000}"#,
+  )
+  .unwrap();
+  assert_eq!(bal_omitted.account_health(), None);
+  assert!(
+    !serde_json::to_string(&bal_omitted)
+      .unwrap()
+      .contains("accountHealth")
+  );
+
+  let bal_pop: Balance = serde_json::from_str(
+    r#"{"collateralName":"USDC","balance":"13500","status":"MARGIN_CALL","equity":"12000","availableForTrade":"1200","availableForWithdrawal":"100","unrealisedPnl":"-10.1","withdrawableUnrealisedPnl":"0","initialMargin":"160","marginRatio":"1.5","exposure":"12751.85","leverage":"1.06","spotEquity":"0","spotEquityForAvailableForTrade":"0","collateralReservedForSpotOrders":"0","accountHealth":"0.85","updatedTime":1701563440000}"#,
+  )
+  .unwrap();
+  assert_eq!(bal_pop.status(), Some(&AccountStatus::MarginCall));
+  assert_eq!(
+    bal_pop.account_health(),
+    Some(Decimal::from_str("0.85").unwrap())
+  );
+  let bal_pop_json = serde_json::to_string(&bal_pop).unwrap();
+  assert!(bal_pop_json.contains(r#""accountHealth":"0.85""#));
+  assert_eq!(
+    serde_json::from_str::<Balance>(&bal_pop_json).unwrap(),
+    bal_pop
+  );
+
+  // Position: paidFundingFee omitted vs populated.
+  let pos_omitted: Position = serde_json::from_str(
+    r#"{"id":1,"accountId":42,"market":"BTC-USD","side":"LONG","leverage":"10","size":"0.1","value":"4000","openPrice":"39000","markPrice":"40000","unrealisedPnl":"100","realisedPnl":"0","createdAt":1,"updatedAt":2}"#,
+  )
+  .unwrap();
+  assert_eq!(pos_omitted.paid_funding_fee(), None);
+  assert!(
+    !serde_json::to_string(&pos_omitted)
+      .unwrap()
+      .contains("paidFundingFee")
+  );
+
+  let pos_pop: Position = serde_json::from_str(
+    r#"{"id":1,"accountId":42,"market":"BTC-USD","status":"OPENED","side":"LONG","leverage":"10","size":"0.1","value":"4000","openPrice":"39000","markPrice":"40000","unrealisedPnl":"100","realisedPnl":"1.2","paidFundingFee":"122","createdAt":1,"updatedAt":2}"#,
+  )
+  .unwrap();
+  assert_eq!(
+    pos_pop.paid_funding_fee(),
+    Some(Decimal::from_str("122").unwrap())
+  );
+  let pos_pop_json = serde_json::to_string(&pos_pop).unwrap();
+  assert!(pos_pop_json.contains(r#""paidFundingFee":"122""#));
+  assert_eq!(
+    serde_json::from_str::<Position>(&pos_pop_json).unwrap(),
+    pos_pop
+  );
+
+  // FundingPayment: value omitted vs populated.
+  let fp_omitted: FundingPayment = serde_json::from_str(
+    r#"{"id":1,"accountId":42,"market":"BNB-USD","positionId":10,"side":"LONG","size":"1.1","markPrice":"500","fundingRate":"0","fundingFee":"0","paidTime":1723147241346}"#,
+  )
+  .unwrap();
+  assert_eq!(fp_omitted.value(), None);
+  assert!(
+    !serde_json::to_string(&fp_omitted)
+      .unwrap()
+      .contains(r#""value""#)
+  );
+
+  let fp_pop: FundingPayment = serde_json::from_str(
+    r#"{"id":8341,"accountId":3137,"market":"BNB-USD","positionId":1821237954501148672,"side":"LONG","size":"1.116","value":"560.77401888","markPrice":"502.48568","fundingFee":"0","fundingRate":"0","paidTime":1723147241346}"#,
+  )
+  .unwrap();
+  assert_eq!(
+    fp_pop.value(),
+    Some(Decimal::from_str("560.77401888").unwrap())
+  );
+  let fp_pop_json = serde_json::to_string(&fp_pop).unwrap();
+  assert!(fp_pop_json.contains(r#""value":"560.77401888""#));
+  assert_eq!(
+    serde_json::from_str::<FundingPayment>(&fp_pop_json).unwrap(),
+    fp_pop
+  );
+
+  // AssetOperation: integer id, statusReason, amount2, asset2 (omitted, null, string, int).
+  let op_min: AssetOperation = serde_json::from_str(
+    r#"{"id":1951255127004282880,"type":"BUILDER_REBATE","status":"COMPLETED","amount":"5","asset":1,"time":1754050449502,"accountId":100,"asset2":null}"#,
+  )
+  .unwrap();
+  assert_eq!(op_min.id(), "1951255127004282880");
+  assert_eq!(op_min.operation_type(), &AssetOperationType::BuilderRebate);
+  assert_eq!(op_min.status_reason(), None);
+  assert_eq!(op_min.amount2(), None);
+  assert_eq!(op_min.asset2(), None);
+  let op_min_json = serde_json::to_string(&op_min).unwrap();
+  assert!(!op_min_json.contains("statusReason"));
+  assert!(!op_min_json.contains("amount2"));
+  assert!(!op_min_json.contains("asset2"));
+
+  let op_vault: AssetOperation = serde_json::from_str(
+    r#"{"id":"v-1","type":"VAULT_DEPOSIT","status":"REJECTED","statusReason":"NOT_ENOUGH_FUNDS","amount":"100","fee":"0","asset":"USDC","time":1754050449502,"accountId":100,"amount2":"99.5","asset2":2}"#,
+  )
+  .unwrap();
+  assert_eq!(op_vault.status_reason(), Some("NOT_ENOUGH_FUNDS"));
+  assert_eq!(op_vault.amount2(), Some(Decimal::from_str("99.5").unwrap()));
+  assert_eq!(op_vault.asset2().map(AssetName::as_str), Some("2"));
+  let op_vault_json = serde_json::to_string(&op_vault).unwrap();
+  assert!(op_vault_json.contains(r#""statusReason":"NOT_ENOUGH_FUNDS""#));
+  assert!(op_vault_json.contains(r#""amount2":"99.5""#));
+  assert!(op_vault_json.contains(r#""asset2":"2""#));
+  assert_eq!(
+    serde_json::from_str::<AssetOperation>(&op_vault_json).unwrap(),
+    op_vault
+  );
+
+  // RebatesStats: omitted vs full live-documented payload.
+  let reb_min: RebatesStats = serde_json::from_str(r#"{"totalPaid":"0"}"#).unwrap();
+  assert_eq!(reb_min.rwa_rebates_rate(), None);
+  assert_eq!(reb_min.next_tier_spot_rebate_rate(), None);
+  let reb_min_json = serde_json::to_string(&reb_min).unwrap();
+  assert!(!reb_min_json.contains("rwaRebatesRate"));
+  assert!(!reb_min_json.contains("makerShare"));
+
+  let reb_full: RebatesStats = serde_json::from_str(
+    r#"{
+      "totalPaid": "0",
+      "rebatesRate": "0",
+      "rwaRebatesRate": "0.00001",
+      "spotRebatesRate": "0.00002",
+      "makerShare": "0.002",
+      "nextTierMakerShare": "0.01",
+      "nextTierRebateRate": "0.00005",
+      "nextTierRwaRebateRate": "0.00006",
+      "nextTierSpotRebateRate": "0.00007"
+    }"#,
+  )
+  .unwrap();
+  assert_eq!(
+    reb_full.rwa_rebates_rate(),
+    Some(Decimal::from_str("0.00001").unwrap())
+  );
+  assert_eq!(
+    reb_full.spot_rebates_rate(),
+    Some(Decimal::from_str("0.00002").unwrap())
+  );
+  assert_eq!(
+    reb_full.maker_share(),
+    Some(Decimal::from_str("0.002").unwrap())
+  );
+  assert_eq!(
+    reb_full.next_tier_maker_share(),
+    Some(Decimal::from_str("0.01").unwrap())
+  );
+  assert_eq!(
+    reb_full.next_tier_rebate_rate(),
+    Some(Decimal::from_str("0.00005").unwrap())
+  );
+  assert_eq!(
+    reb_full.next_tier_rwa_rebate_rate(),
+    Some(Decimal::from_str("0.00006").unwrap())
+  );
+  assert_eq!(
+    reb_full.next_tier_spot_rebate_rate(),
+    Some(Decimal::from_str("0.00007").unwrap())
+  );
+  let reb_full_json = serde_json::to_string(&reb_full).unwrap();
+  assert_eq!(
+    serde_json::from_str::<RebatesStats>(&reb_full_json).unwrap(),
+    reb_full
+  );
+
+  // Order: defaulted reduceOnly/postOnly, tpslType alias, twap, prevOrderId, starkExSignature.
+  let order_ext: Order = serde_json::from_str(
+    r#"{
+      "id": 1784963886257016832,
+      "accountId": 1,
+      "externalId": "ExtId-1",
+      "market": "BTC-USD",
+      "type": "TWAP",
+      "side": "BUY",
+      "status": "CANCELLED",
+      "statusReason": "NEGATIVE_EQUITY",
+      "qty": "0.2",
+      "tpslType": "ORDER",
+      "takeProfit": {
+        "triggerPrice": "34000",
+        "triggerPriceType": "LAST",
+        "price": "35000",
+        "priceType": "MARKET",
+        "starkExSignature": "0xsig"
+      },
+      "twap": {
+        "durationSeconds": 3600,
+        "frequencySeconds": 60,
+        "randomise": true
+      },
+      "prevOrderId": "1784963886257016800",
+      "createdTime": 1701563440000,
+      "updatedTime": 1701563440000
+    }"#,
+  )
+  .unwrap();
+  assert!(!order_ext.reduce_only());
+  assert!(!order_ext.post_only());
+  assert_eq!(
+    order_ext.status_reason(),
+    Some(&OrderStatusReason::NegativeEquity)
+  );
+  assert_eq!(order_ext.tp_sl_type(), Some(OrderTpslType::Order));
+  assert_eq!(
+    order_ext.take_profit().unwrap().stark_ex_signature(),
+    Some("0xsig")
+  );
+  let twap = order_ext.twap().unwrap();
+  assert_eq!(twap.duration_seconds(), Some(3600));
+  assert_eq!(twap.frequency_seconds(), Some(60));
+  assert_eq!(twap.randomise(), Some(true));
+  assert_eq!(order_ext.prev_order_id(), Some("1784963886257016800"));
+  let order_ext_json = serde_json::to_string(&order_ext).unwrap();
+  assert_eq!(
+    serde_json::from_str::<Order>(&order_ext_json).unwrap(),
+    order_ext
+  );
+
+  // AccountTrade: externalId alias + FORCE_CLOSE / CONVERSION tradeType.
+  let trade_alias: AccountTrade = serde_json::from_str(
+    r#"{
+      "id": 100,
+      "accountId": 42,
+      "market": "BTC-USD",
+      "orderId": 200,
+      "externalId": "ext-1",
+      "side": "BUY",
+      "price": "58853.4",
+      "qty": "0.09",
+      "value": "5296.806",
+      "fee": "0",
+      "tradeType": "FORCE_CLOSE",
+      "createdTime": 1701563440000,
+      "isTaker": true
+    }"#,
+  )
+  .unwrap();
+  assert_eq!(
+    trade_alias.external_order_id().map(ExternalOrderId::as_str),
+    Some("ext-1")
+  );
+  assert_eq!(trade_alias.trade_type(), &TradeType::ForceClose);
+  let trade_json = serde_json::to_string(&trade_alias).unwrap();
+  assert_eq!(
+    serde_json::from_str::<AccountTrade>(&trade_json).unwrap(),
+    trade_alias
+  );
+
+  // DepositStatusUpdate: isMigration omitted vs populated.
+  let dep_omitted: DepositStatusUpdate = serde_json::from_str(
+    r#"{"assetId":1,"amount":"100","timestamp":1715886400000,"status":"PROCESSED"}"#,
+  )
+  .unwrap();
+  assert_eq!(dep_omitted.is_migration(), None);
+  assert!(
+    !serde_json::to_string(&dep_omitted)
+      .unwrap()
+      .contains("isMigration")
+  );
+  let dep_mig: DepositStatusUpdate = serde_json::from_str(
+    r#"{"assetId":1,"amount":"100","timestamp":1715886400000,"status":"PROCESSED","isMigration":true}"#,
+  )
+  .unwrap();
+  assert_eq!(dep_mig.is_migration(), Some(true));
+  let dep_mig_json = serde_json::to_string(&dep_mig).unwrap();
+  assert!(dep_mig_json.contains(r#""isMigration":true"#));
+  assert_eq!(
+    serde_json::from_str::<DepositStatusUpdate>(&dep_mig_json).unwrap(),
+    dep_mig
+  );
 }

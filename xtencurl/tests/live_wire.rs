@@ -26,7 +26,7 @@ use std::{
 use xtencurl::{
   http::{HttpClientError, UreqHttpClient},
   proto::{
-    ApiKey, DecodeError, DefaultJsonCodec, EndpointOptions, JsonCodec, Network,
+    ApiKey, DecodeError, DefaultJsonCodec, EndpointOptions, HttpOperation, JsonCodec, Network,
     http::{
       account::{
         GetAccountInfo, GetAccountTrades, GetAccounts, GetAssetOperations, GetBalance, GetLeverage,
@@ -45,15 +45,15 @@ use xtencurl::{
   },
   transport::HttpClientOptions,
   types::{
-    CandleInterval, CandleType, MarketName, OpenInterestInterval, ThinVec, TimestampMs, Utf8Bytes,
-    WsV2BookDepth,
+    CandleInterval, CandleType, EnvelopeError, MarketName, OpenInterestInterval, ThinVec,
+    TimestampMs, Utf8Bytes, WsV2BookDepth,
     rest::order::{MassCancelRequest, NewOrderRequest},
     ws::{
       v1::{WsOrderBookData, WsPriceData, WsV1OrderbooksStream, WsV1Stream},
       v2::{WsV2OrderbooksSelector, WsV2SubscribeParams},
     },
   },
-  ws::{TungsteniteWsV1Client, TungsteniteWsV2Client, WsClientOptions},
+  ws::{TungsteniteWsV1Client, TungsteniteWsV2Client, WsClientError, WsClientOptions},
 };
 
 fn live_network() -> Network {
@@ -429,108 +429,278 @@ fn tier0_public_ws_v2_strict_serde() {
   eprintln!("tier0_public_ws_v2_strict_serde ({network:?}): OK");
 }
 
+fn format_decode_error(err: &DecodeError) -> String {
+  match err {
+    DecodeError::Json(j) => format!("decode json: {j}"),
+    DecodeError::Envelope(EnvelopeError::Api(api)) => {
+      format!("api error {}: {}", api.code(), api.message())
+    }
+    DecodeError::Envelope(other) => format!("envelope error: {other}"),
+    // Log only the numeric HTTP status code; never emit raw HTTP response body bytes.
+    DecodeError::HttpStatus(h) => format!("HTTP status {}", h.status()),
+    DecodeError::UnexpectedResponse(msg) => format!("unexpected response: {msg}"),
+    other => format!("decode error: {other}"),
+  }
+}
+
+fn format_http_error<E: std::fmt::Display>(err: &HttpClientError<E>) -> String {
+  match err {
+    HttpClientError::Decode(d) => format_decode_error(d),
+    HttpClientError::Encode(e) => format!("encode error: {e}"),
+    HttpClientError::Options(e) => format!("options error: {e}"),
+    HttpClientError::EndpointConfig(e) => format!("endpoint config error: {e}"),
+    HttpClientError::Transport(e) => format!("transport error: {e}"),
+    other => format!("client error: {other}"),
+  }
+}
+
+fn format_ws_error<E: std::fmt::Display>(err: &WsClientError<E>) -> String {
+  match err {
+    WsClientError::Decode(d) => format_decode_error(d),
+    WsClientError::Encode(e) => format!("encode error: {e}"),
+    WsClientError::Options(e) => format!("options error: {e}"),
+    WsClientError::EndpointConfig(e) => format!("endpoint config error: {e}"),
+    WsClientError::Transport(e) => format!("transport error: {e}"),
+    WsClientError::Closed => String::from("WebSocket closed"),
+    other => format!("WS client error: {other}"),
+  }
+}
+
+fn check_http<Op: HttpOperation>(
+  client: &UreqHttpClient,
+  name: &str,
+  op: &Op,
+  passed: &mut usize,
+  failures: &mut Vec<String>,
+) -> Option<Op::Response> {
+  match client.execute(op) {
+    Ok(resp) => {
+      *passed += 1;
+      Some(resp)
+    }
+    Err(err) => {
+      failures.push(format!("{name}: {}", format_http_error(&err)));
+      None
+    }
+  }
+}
+
+fn check_http_allow_404<Op: HttpOperation>(
+  client: &UreqHttpClient,
+  name: &str,
+  note_404: &str,
+  op: &Op,
+  passed: &mut usize,
+  failures: &mut Vec<String>,
+) {
+  match client.execute(op) {
+    Ok(_) => *passed += 1,
+    Err(HttpClientError::Decode(DecodeError::HttpStatus(ref h))) if h.status() == 404 => {
+      eprintln!("{name}: HTTP 404 ({note_404})");
+      *passed += 1;
+    }
+    Err(err) => failures.push(format!("{name}: {}", format_http_error(&err))),
+  }
+}
+
 #[test]
 #[ignore = "hits live Extended Testnet authenticated endpoints using XTENCURL_TESTNET_API_KEY"]
 fn tier1_testnet_private_read_and_safe_write_strict_serde() {
   let api_key = testnet_api_key();
   let client = http_client(Network::Testnet).with_api_key(api_key.clone());
 
-  let account = client.execute(&GetAccountInfo).expect("GetAccountInfo");
-  let accounts = client.execute(&GetAccounts).expect("GetAccounts");
-  assert!(
-    accounts
-      .iter()
-      .any(|a| a.account_id() == account.account_id()),
-    "GetAccounts must include current account_id {}",
-    account.account_id()
+  let mut passed = 0usize;
+  let mut failures: Vec<String> = Vec::new();
+
+  let account = check_http(
+    &client,
+    "GetAccountInfo",
+    &GetAccountInfo,
+    &mut passed,
+    &mut failures,
+  );
+  let accounts = check_http(
+    &client,
+    "GetAccounts",
+    &GetAccounts,
+    &mut passed,
+    &mut failures,
+  );
+  if let (Some(acct), Some(list)) = (&account, &accounts)
+    && !list.iter().any(|a| a.account_id() == acct.account_id())
+  {
+    failures.push(String::from(
+      "GetAccounts: response did not include the current authenticated account",
+    ));
+  }
+
+  // Extended returns HTTP 404 on `/user/balance` and `/user/spot/balances` when an account has
+  // zero collateral and no spot balances.
+  check_http_allow_404(
+    &client,
+    "GetBalance",
+    "zero-balance/unfunded testnet account",
+    &GetBalance,
+    &mut passed,
+    &mut failures,
+  );
+  check_http_allow_404(
+    &client,
+    "GetSpotBalances",
+    "no collateral or spot balances on testnet account",
+    &GetSpotBalances::new(),
+    &mut passed,
+    &mut failures,
   );
 
-  // Extended returns HTTP 404 on `/user/balance` when an account has zero balance / never deposited.
-  match client.execute(&GetBalance) {
-    Ok(_bal) => {}
-    Err(HttpClientError::Decode(DecodeError::HttpStatus(ref h))) if h.status() == 404 => {
-      eprintln!("GetBalance: HTTP 404 (zero-balance/unfunded testnet account)");
-    }
-    Err(err) => panic!("GetBalance failed unexpectedly: {err}"),
-  }
+  let _ = check_http(
+    &client,
+    "GetPositions",
+    &GetPositions::new(),
+    &mut passed,
+    &mut failures,
+  );
+  let _ = check_http(
+    &client,
+    "GetPositionsHistory",
+    &GetPositionsHistory::new().with_limit(10),
+    &mut passed,
+    &mut failures,
+  );
+  let _ = check_http(
+    &client,
+    "GetOpenOrders",
+    &GetOpenOrders::new(),
+    &mut passed,
+    &mut failures,
+  );
+  let _ = check_http(
+    &client,
+    "GetOrdersHistory",
+    &GetOrdersHistory::new().with_limit(10),
+    &mut passed,
+    &mut failures,
+  );
+  let _ = check_http(
+    &client,
+    "GetAccountTrades",
+    &GetAccountTrades::new().with_limit(10),
+    &mut passed,
+    &mut failures,
+  );
+  let _ = check_http(
+    &client,
+    "GetUserFundingHistory",
+    &GetUserFundingHistory::new().with_limit(10),
+    &mut passed,
+    &mut failures,
+  );
+  let _ = check_http(
+    &client,
+    "GetTradingFees",
+    &GetTradingFees::new().with_markets(ThinVec::from_slice(&[MarketName::from("BTC-USD")])),
+    &mut passed,
+    &mut failures,
+  );
+  let _ = check_http(
+    &client,
+    "GetLeverage",
+    &GetLeverage::new().with_markets(ThinVec::from_slice(&[MarketName::from("BTC-USD")])),
+    &mut passed,
+    &mut failures,
+  );
+  let _ = check_http(
+    &client,
+    "GetAssetOperations",
+    &GetAssetOperations::new().with_limit(10),
+    &mut passed,
+    &mut failures,
+  );
 
-  let _spot_balances = client
-    .execute(&GetSpotBalances::new())
-    .expect("GetSpotBalances");
-  let _positions = client.execute(&GetPositions::new()).expect("GetPositions");
-  let _pos_history = client
-    .execute(&GetPositionsHistory::new().with_limit(10))
-    .expect("GetPositionsHistory");
-  let _open_orders = client
-    .execute(&GetOpenOrders::new())
-    .expect("GetOpenOrders");
-  let _order_history = client
-    .execute(&GetOrdersHistory::new().with_limit(10))
-    .expect("GetOrdersHistory");
-  let _trades = client
-    .execute(&GetAccountTrades::new().with_limit(10))
-    .expect("GetAccountTrades");
-  let _funding = client
-    .execute(&GetUserFundingHistory::new().with_limit(10))
-    .expect("GetUserFundingHistory");
-  let _fees = client
-    .execute(
-      &GetTradingFees::new().with_markets(ThinVec::from_slice(&[MarketName::from("BTC-USD")])),
-    )
-    .expect("GetTradingFees");
-  let _leverage = client
-    .execute(&GetLeverage::new().with_markets(ThinVec::from_slice(&[MarketName::from("BTC-USD")])))
-    .expect("GetLeverage");
-  let _asset_ops = client
-    .execute(&GetAssetOperations::new().with_limit(10))
-    .expect("GetAssetOperations");
-
-  match client.execute(&GetRebatesStats) {
-    Ok(_rebates) => {}
-    Err(HttpClientError::Decode(DecodeError::HttpStatus(ref h))) if h.status() == 404 => {
-      eprintln!("GetRebatesStats: HTTP 404 (no rebates data on testnet account)");
-    }
-    Err(err) => panic!("GetRebatesStats failed unexpectedly: {err}"),
-  }
+  check_http_allow_404(
+    &client,
+    "GetRebatesStats",
+    "no rebates data on testnet account",
+    &GetRebatesStats,
+    &mut passed,
+    &mut failures,
+  );
 
   // Zero-side-effect authenticated writes (X-Api-Key only, no Stark signature required).
-  client
-    .execute(&MassCancelOrders::new(
-      MassCancelRequest::new().with_cancel_all(true),
-    ))
-    .expect("MassCancelOrders (cancelAll)");
-  client
-    .execute(&SetDeadMansSwitch::disable())
-    .expect("SetDeadMansSwitch::disable");
+  let _ = check_http(
+    &client,
+    "MassCancelOrders (cancelAll)",
+    &MassCancelOrders::new(MassCancelRequest::new().with_cancel_all(true)),
+    &mut passed,
+    &mut failures,
+  );
+  let _ = check_http(
+    &client,
+    "SetDeadMansSwitch::disable",
+    &SetDeadMansSwitch::disable(),
+    &mut passed,
+    &mut failures,
+  );
 
   // Private WebSocket v1 `/account` authenticated handshake and strict-serde frame check.
   let ws_opts = WsClientOptions::testnet().with_api_key(api_key);
-  let mut acct_ws = TungsteniteWsV1Client::connect_default(WsV1Stream::Account, &ws_opts)
-    .expect("connect private WS v1 /account");
-  let ws_deadline = Instant::now() + Duration::from_secs(4);
   let mut decoded_frames = 0usize;
-  while Instant::now() < ws_deadline {
-    let remaining = ws_deadline.saturating_duration_since(Instant::now());
-    match acct_ws
-      .next_account_events(Some(remaining.min(Duration::from_secs(2))))
-      .expect("decode private WS v1 /account frame")
-    {
-      Some(events) => {
-        for ev in events {
-          if let WsV1AccountEvent::Message(_) = ev {
-            decoded_frames += 1;
+  match TungsteniteWsV1Client::connect_default(WsV1Stream::Account, &ws_opts) {
+    Ok(mut acct_ws) => {
+      let ws_deadline = Instant::now() + Duration::from_secs(4);
+      let mut ws_decode_errors = 0usize;
+      let mut ws_failed = false;
+      while Instant::now() < ws_deadline {
+        let remaining = ws_deadline.saturating_duration_since(Instant::now());
+        match acct_ws.next_account_events(Some(remaining.min(Duration::from_secs(2)))) {
+          Ok(Some(events)) => {
+            for ev in events {
+              if let WsV1AccountEvent::Message(_) = ev {
+                decoded_frames += 1;
+              }
+            }
+          }
+          Ok(None) => break,
+          Err(err) => {
+            failures.push(format!(
+              "WS v1 /account (frame decode): {}",
+              format_ws_error(&err)
+            ));
+            ws_failed = true;
+            if matches!(err, WsClientError::Decode(_)) {
+              ws_decode_errors += 1;
+              if ws_decode_errors >= 10 {
+                break;
+              }
+            } else {
+              break;
+            }
           }
         }
       }
-      None => break,
+      if !ws_failed {
+        passed += 1;
+      }
+      let _ = acct_ws.close();
+    }
+    Err(err) => {
+      failures.push(format!(
+        "WS v1 /account (connect): {}",
+        format_ws_error(&err)
+      ));
     }
   }
-  let _ = acct_ws.close();
 
+  assert!(
+    failures.is_empty(),
+    "tier1_testnet_private_read_and_safe_write_strict_serde: {} check(s) failed ({passed} passed, ws_v1_frames={decoded_frames}):\n- {}",
+    failures.len(),
+    failures.join("\n- ")
+  );
+
+  let account_count = accounts.as_ref().map_or(0, ThinVec::len);
   eprintln!(
-    "tier1_testnet_private_read_and_safe_write_strict_serde: OK (account_id={}, accounts={}, ws_v1_frames={decoded_frames})",
-    account.account_id(),
-    accounts.len()
+    "tier1_testnet_private_read_and_safe_write_strict_serde: OK (checks_passed={passed}, accounts={account_count}, ws_v1_frames={decoded_frames})"
   );
 }
 

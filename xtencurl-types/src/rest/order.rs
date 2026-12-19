@@ -1,7 +1,7 @@
 //! Order placement, Stark settlement payloads, order lifecycle read models, mass-cancel
 //! requests, and account trade fills.
 
-use packvec::ThinVec;
+use packvec::{ThinVec, Utf8Bytes};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use vitrina::View;
@@ -333,6 +333,33 @@ pub struct PlacedOrder {
   external_id: ExternalOrderId,
 }
 
+/// TWAP execution schedule metadata nested under `twap` on [`Order`].
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct OrderTwap {
+  /// Total duration of the TWAP execution in seconds (`durationSeconds`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  duration_seconds: Option<u64>,
+  /// Interval between TWAP child orders in seconds (`frequencySeconds`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  frequency_seconds: Option<u64>,
+  /// Whether TWAP execution timing is randomised (`randomise`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  randomise: Option<bool>,
+}
+
 /// Read-model view of an attached take-profit or stop-loss trigger leg on [`Order`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
@@ -354,6 +381,13 @@ pub struct OpenOrderTpslTrigger {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   status: Option<OrderStatus>,
+  /// Optional legacy StarkEx signature string echoed on historical order responses.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  stark_ex_signature: Option<Utf8Bytes>,
 }
 
 /// Open or historical order record returned by `GET /api/v1/user/orders`, `/orders/history`,
@@ -421,8 +455,10 @@ pub struct Order {
   )]
   cancelled_qty: Option<Decimal>,
   /// Whether the order is reduce-only.
+  #[cfg_attr(feature = "serde", serde(default))]
   reduce_only: bool,
   /// Whether the order is post-only.
+  #[cfg_attr(feature = "serde", serde(default))]
   post_only: bool,
   /// Whether the order is a chase order (`chaseOrder`), if reported.
   #[cfg_attr(
@@ -454,10 +490,10 @@ pub struct Order {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   trigger: Option<ConditionalTrigger>,
-  /// TP/SL scope, if applicable.
+  /// TP/SL scope, if applicable (accepts both `"tpSlType"` and `"tpslType"`).
   #[cfg_attr(
     feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
+    serde(alias = "tpslType", default, skip_serializing_if = "Option::is_none")
   )]
   tp_sl_type: Option<OrderTpslType>,
   /// Attached take-profit trigger leg, if any.
@@ -472,6 +508,19 @@ pub struct Order {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   stop_loss: Option<OpenOrderTpslTrigger>,
+  /// TWAP schedule metadata for `TWAP` orders, if present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  twap: Option<OrderTwap>,
+  /// Identifier of the replaced order when created through cancel-replace (`prevOrderId`).
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  prev_order_id: Option<Utf8Bytes>,
   /// Extended Builder Program identifier attached to this order, if any.
   #[cfg_attr(
     feature = "serde",
@@ -570,10 +619,10 @@ pub struct AccountTrade {
   market: MarketName,
   /// Exchange order identifier that generated this fill.
   order_id: OrderId,
-  /// Client external order identifier, if present.
+  /// Client external order identifier, if present (accepts both `"externalOrderId"` and `"externalId"`).
   #[cfg_attr(
     feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
+    serde(alias = "externalId", default, skip_serializing_if = "Option::is_none")
   )]
   external_order_id: Option<ExternalOrderId>,
   /// Fill direction (`BUY` or `SELL`).

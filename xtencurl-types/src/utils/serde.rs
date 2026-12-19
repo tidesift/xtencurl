@@ -242,6 +242,35 @@ pub(crate) mod asset_name_or_id {
   }
 }
 
+/// Optional variant of [`asset_name_or_id`].
+pub(crate) mod opt_asset_name_or_id {
+  use super::*;
+  use crate::ids::AssetName;
+
+  struct AssetNameOrId(AssetName);
+
+  impl<'de> Deserialize<'de> for AssetNameOrId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      asset_name_or_id::deserialize(deserializer).map(Self)
+    }
+  }
+
+  #[inline]
+  pub(crate) fn serialize<S: Serializer>(
+    value: &Option<AssetName>,
+    serializer: S,
+  ) -> Result<S::Ok, S::Error> {
+    serde::Serialize::serialize(&value.as_ref().map(AssetName::as_str), serializer)
+  }
+
+  #[inline]
+  pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+    deserializer: D,
+  ) -> Result<Option<AssetName>, D::Error> {
+    Option::<AssetNameOrId>::deserialize(deserializer).map(|opt| opt.map(|v| v.0))
+  }
+}
+
 /// Serializes a [`Utf8Bytes`](packvec::Utf8Bytes) identifier as a JSON string and deserializes
 /// from either a JSON string (`"wd-1"`) or an integer (`42`).
 pub(crate) mod utf8_str_or_int {

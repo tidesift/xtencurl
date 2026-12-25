@@ -1,12 +1,15 @@
 //! Synchronous and asynchronous HTTP clients for Extended's REST `/api/v1` API built on
 //! [`tidecurl_transport`] and [`xtencurl_proto`].
 
+pub use tidecurl_transport::FailedResponse;
 #[cfg(any(feature = "ureq", feature = "reqwest"))]
 use tidecurl_transport::HttpClientOptions;
 #[cfg(feature = "reqwest")]
 use tidecurl_transport::ReqwestTransport;
 #[cfg(feature = "ureq")]
 use tidecurl_transport::UreqTransport;
+#[cfg(feature = "serde")]
+use tidecurl_transport::http_types::Response;
 use tidecurl_transport::{
   AsyncHttpTransport, HttpOptionsError, RawHttpRequest, RawHttpResponse, SyncHttpTransport,
   http_types::header::CONTENT_TYPE,
@@ -40,9 +43,10 @@ pub enum HttpClientError<E> {
   #[error("HTTP transport failed: {0}")]
   Transport(#[source] E),
 
-  /// Decoding the HTTP response status or body failed.
+  /// Decoding the HTTP response status or body failed, retaining the full [`RawHttpResponse`]
+  /// alongside the [`DecodeError`] inside [`FailedResponse`].
   #[error("failed to decode Extended HTTP response: {0}")]
-  Decode(#[from] DecodeError),
+  Decode(#[from] FailedResponse<DecodeError>),
 }
 
 /// Converts a protocol-layer [`EncodedRequest`] into a wire-ready [`RawHttpRequest`] targeting
@@ -164,7 +168,8 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     self.transport.send(raw).map_err(HttpClientError::Transport)
   }
 
-  /// Encodes, transmits, and decodes a typed [`HttpOperation`] using the default JSON codec.
+  /// Encodes, transmits, and decodes a typed [`HttpOperation`] using the default JSON codec,
+  /// preserving the HTTP status, version, and headers in the returned [`Response`].
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -173,13 +178,14 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   pub fn execute<Op: HttpOperation>(
     &self,
     operation: &Op,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let encoded = operation.encode_request_for(&self.endpoints, self.api_key.as_ref())?;
     let response = self.send_encoded(encoded)?;
-    Ok(operation.decode_response(response.status_code(), response.body())?)
+    Ok(response.decode_with(|raw| operation.decode_response(raw.status_code(), raw.body()))?)
   }
 
-  /// Encodes, transmits, and decodes a typed [`HttpOperation`] using a custom [`JsonCodec`].
+  /// Encodes, transmits, and decodes a typed [`HttpOperation`] using a custom [`JsonCodec`],
+  /// preserving the HTTP status, version, and headers in the returned [`Response`].
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -189,11 +195,14 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     &self,
     operation: &Op,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let encoded =
       operation.encode_request_for_with(codec, &self.endpoints, self.api_key.as_ref())?;
     let response = self.send_encoded(encoded)?;
-    Ok(operation.decode_response_with(codec, response.status_code(), response.body())?)
+    Ok(
+      response
+        .decode_with(|raw| operation.decode_response_with(codec, raw.status_code(), raw.body()))?,
+    )
   }
 }
 
@@ -293,7 +302,7 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   }
 
   /// Encodes, transmits asynchronously, and decodes a typed [`HttpOperation`] using the default
-  /// JSON codec.
+  /// JSON codec, preserving the HTTP status, version, and headers in the returned [`Response`].
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -302,14 +311,14 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   pub async fn execute<Op: HttpOperation>(
     &self,
     operation: &Op,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let encoded = operation.encode_request_for(&self.endpoints, self.api_key.as_ref())?;
     let response = self.send_encoded(encoded).await?;
-    Ok(operation.decode_response(response.status_code(), response.body())?)
+    Ok(response.decode_with(|raw| operation.decode_response(raw.status_code(), raw.body()))?)
   }
 
   /// Encodes, transmits asynchronously, and decodes a typed [`HttpOperation`] using a custom
-  /// [`JsonCodec`].
+  /// [`JsonCodec`], preserving the HTTP status, version, and headers in the returned [`Response`].
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -319,11 +328,14 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
     &self,
     operation: &Op,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let encoded =
       operation.encode_request_for_with(codec, &self.endpoints, self.api_key.as_ref())?;
     let response = self.send_encoded(encoded).await?;
-    Ok(operation.decode_response_with(codec, response.status_code(), response.body())?)
+    Ok(
+      response
+        .decode_with(|raw| operation.decode_response_with(codec, raw.status_code(), raw.body()))?,
+    )
   }
 }
 

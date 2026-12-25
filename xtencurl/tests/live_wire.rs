@@ -9,8 +9,10 @@
 //!
 //! All tests in this suite are `#[ignore]` so offline `cargo test` stays deterministic and fast.
 //!
-//! - **Tier 0** (`tier0_*`): Zero-secret public REST, WebSocket v1, and WebSocket v2 RPC checks.
-//!   Select network via `XTENCURL_LIVE_ENV=mainnet` or `XTENCURL_LIVE_ENV=testnet` (default: `testnet`).
+//! - **Tier 0** (`tier0_*`): Zero-secret public REST (`ureq` + `reqwest`), WebSocket v1
+//!   (`tungstenite` + `tokio-tungstenite`), and WebSocket v2 RPC (`tungstenite` +
+//!   `tokio-tungstenite`) checks. Select network via `XTENCURL_LIVE_ENV=mainnet` or
+//!   `XTENCURL_LIVE_ENV=testnet` (default: `testnet`).
 //! - **Tier 1** (`tier1_*`): Authenticated Testnet private REST reads, private WS v1 `/account`,
 //!   and zero-side-effect mutations (`MassCancelOrders`, `SetDeadMansSwitch::disable`) using
 //!   `XTENCURL_TESTNET_API_KEY`.
@@ -19,10 +21,15 @@
 //!   short-lived signed payload in `XTENCURL_TESTNET_SIGNED_ORDER_JSON`.
 
 use std::{
-  env,
+  collections::BTreeSet,
+  env, thread,
   time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(feature = "reqwest")]
+use xtencurl::ReqwestHttpClient;
+#[cfg(feature = "tokio-tungstenite")]
+use xtencurl::{TokioTungsteniteWsV1Client, TokioTungsteniteWsV2Client};
 use xtencurl::{
   http::{HttpClientError, UreqHttpClient},
   proto::{
@@ -33,6 +40,7 @@ use xtencurl::{
         GetOpenOrders, GetOrdersByExternalId, GetOrdersHistory, GetPositions, GetPositionsHistory,
         GetRebatesStats, GetSpotBalances, GetTradingFees, GetUserFundingHistory,
       },
+      builder::GetBuilderDashboard,
       info::{
         GetAssetPrice, GetAssets, GetCandles, GetExchangeSettings, GetFundingHistory,
         GetInterestRateCurves, GetLatestInterestRateCurves, GetMarketStats, GetMarkets,
@@ -43,18 +51,43 @@ use xtencurl::{
     },
     ws::{L2BookState, WsV1AccountEvent, WsV1Event, WsV2Event, WsV2PushMessage},
   },
-  transport::HttpClientOptions,
+  transport::{HttpClientOptions, WsConnectOptions},
   types::{
     CandleInterval, CandleType, EnvelopeError, MarketName, OpenInterestInterval, ThinVec,
-    TimestampMs, Utf8Bytes, WsV2BookDepth,
-    rest::order::{MassCancelRequest, NewOrderRequest},
+    TimestampMs, Utf8Bytes, WsV2BookDepth, WsV2CandleType, WsV2PriceType,
+    rest::{
+      info::{Candle, PublicTrade},
+      order::{MassCancelRequest, NewOrderRequest},
+    },
     ws::{
-      v1::{WsOrderBookData, WsPriceData, WsV1OrderbooksStream, WsV1Stream},
-      v2::{WsV2OrderbooksSelector, WsV2SubscribeParams},
+      v1::{WsOrderBookData, WsPriceData, WsV1CandlesStream, WsV1OrderbooksStream, WsV1Stream},
+      v2::{
+        WsV2CandlesSelector, WsV2MarketSelector, WsV2OrderbooksSelector, WsV2PricesSelector,
+        WsV2SubscribeParams,
+      },
     },
   },
   ws::{TungsteniteWsV1Client, TungsteniteWsV2Client, WsClientError, WsClientOptions},
 };
+
+/// Published Extended REST rate limit (Default / Standard tier, throttled per IP address):
+/// `1,000` requests per minute (`xtencurl_proto::rate_limit::DEFAULT_RATE_LIMIT_PER_MIN = 1_000`,
+/// `DEFAULT_WINDOW_MS = 60_000`).
+/// Source: https://api.docs.extended.exchange/#rate-limits
+///
+/// Half of the published limit is `500` requests per `60,000` ms (`120` ms per request).
+/// Sleeping `125` ms after each request caps throughput at `480` requests/minute (`<= 48%` of
+/// the published `1,000` req/min limit).
+const PACE_MS_PER_REQUEST: u64 = 125;
+
+fn pace() {
+  thread::sleep(Duration::from_millis(PACE_MS_PER_REQUEST));
+}
+
+#[cfg(feature = "reqwest")]
+async fn pace_async() {
+  tokio::time::sleep(Duration::from_millis(PACE_MS_PER_REQUEST)).await;
+}
 
 fn live_network() -> Network {
   match env::var("XTENCURL_LIVE_ENV")
@@ -68,12 +101,21 @@ fn live_network() -> Network {
   }
 }
 
+fn live_http_options() -> HttpClientOptions {
+  HttpClientOptions::new()
+    .with_connect_timeout(Duration::from_secs(10))
+    .with_timeout(Duration::from_secs(20))
+}
+
 fn http_client(network: Network) -> UreqHttpClient {
-  UreqHttpClient::from_options(
-    &EndpointOptions::official(network),
-    &HttpClientOptions::new().with_timeout(Duration::from_secs(20)),
+  UreqHttpClient::from_options(&EndpointOptions::official(network), &live_http_options())
+    .expect("build ureq client")
+}
+
+fn live_ws_options(network: Network) -> WsClientOptions {
+  WsClientOptions::official(network).with_connect_options(
+    WsConnectOptions::new(network.ws_v2_rpc_url()).with_connect_timeout(Duration::from_secs(10)),
   )
-  .expect("build ureq client")
 }
 
 fn now_ms() -> i64 {
@@ -84,6 +126,75 @@ fn now_ms() -> i64 {
       .as_millis(),
   )
   .expect("epoch millis fits i64")
+}
+
+/// Discovers a live active perpetual market symbol from `GetMarkets` (preferring `BTC-USD` if
+/// listed and active, otherwise the first active perpetual market or first listed market).
+fn pick_active_perp_market(client: &UreqHttpClient) -> MarketName {
+  let all_markets = client
+    .execute(&GetMarkets::new())
+    .expect("GET /api/v1/info/markets failed")
+    .into_body();
+  pace();
+  assert!(
+    !all_markets.data().is_empty(),
+    "GET /api/v1/info/markets returned empty market list"
+  );
+  all_markets
+    .data()
+    .iter()
+    .find(|m| m.name().as_str() == "BTC-USD" && m.active())
+    .or_else(|| {
+      all_markets
+        .data()
+        .iter()
+        .find(|m| m.is_perpetual() && m.active())
+    })
+    .or_else(|| all_markets.data().first())
+    .expect("GET /api/v1/info/markets must contain at least one market")
+    .name()
+    .clone()
+}
+
+fn format_public_http_error<E: std::fmt::Display>(err: &HttpClientError<E>) -> String {
+  if let HttpClientError::Decode(failed) = err {
+    let body = String::from_utf8_lossy(failed.response().body());
+    let snippet: String = body.chars().take(240).collect();
+    format!(
+      "{} (HTTP {}, body={snippet:?})",
+      format_decode_error(failed.error()),
+      failed.response().status_code()
+    )
+  } else {
+    format_http_error(err)
+  }
+}
+
+fn record_failure(failures: &mut Vec<String>, label: &str, err: impl std::fmt::Display) {
+  let msg = format!("{label}: {err}");
+  eprintln!("FAIL {msg}");
+  failures.push(msg);
+}
+
+fn run_public_op<Op: HttpOperation>(
+  client: &UreqHttpClient,
+  op: &Op,
+  label: &str,
+  passed: &mut usize,
+  failures: &mut Vec<String>,
+) -> Option<Op::Response> {
+  let res = client.execute(op);
+  pace();
+  match res {
+    Ok(resp) => {
+      *passed += 1;
+      Some(resp.into_body())
+    }
+    Err(err) => {
+      record_failure(failures, label, format_public_http_error(&err));
+      None
+    }
+  }
 }
 
 fn testnet_api_key() -> ApiKey {
@@ -97,144 +208,249 @@ fn testnet_api_key() -> ApiKey {
 fn tier0_public_rest_strict_serde() {
   let network = live_network();
   let client = http_client(network);
+  let mut passed = 0usize;
+  let mut failures: Vec<String> = Vec::new();
 
-  let status = client
-    .execute(&GetSystemStatus)
-    .expect("GetSystemStatus")
-    .into_body();
-  assert!(
-    !status.status().is_empty(),
-    "system operationalStatus must be non-empty"
-  );
-
-  let settings = client
-    .execute(&GetExchangeSettings)
-    .expect("GetExchangeSettings")
-    .into_body();
-  assert!(
-    settings.starknet_contract_address().is_some()
-      || settings.stark_ex_contract_address().is_some(),
-    "expected contract address in GetExchangeSettings"
-  );
-
-  let starknet = client
-    .execute(&GetStarknetConfig)
-    .expect("GetStarknetConfig")
-    .into_body();
-  assert_eq!(starknet.name(), network.starknet_domain().name());
-  assert_eq!(starknet.chain_id(), network.starknet_domain().chain_id());
-
-  let all_markets = client
-    .execute(&GetMarkets::new())
-    .expect("GetMarkets (all)")
-    .into_body();
-  assert!(
-    !all_markets.data().is_empty(),
-    "expected at least one market on {network:?}"
-  );
-
-  let paged_markets = client
-    .execute(&GetMarkets::new().with_limit(5))
-    .expect("GetMarkets (paginated)")
-    .into_body();
-  assert!(!paged_markets.data().is_empty());
-
-  let market = all_markets
-    .data()
-    .iter()
-    .find(|m| m.name().as_str() == "BTC-USD")
-    .or_else(|| {
-      all_markets
-        .data()
-        .iter()
-        .find(|m| m.is_perpetual() && m.active())
-    })
-    .expect("active perpetual market")
-    .name()
-    .clone();
-
-  let stats_rows = client
-    .execute(
-      &GetMarketsStats::new().with_markets(ThinVec::from_slice(core::slice::from_ref(&market))),
-    )
-    .expect("GetMarketsStats")
-    .into_body();
-  assert!(
-    !stats_rows.is_empty(),
-    "expected stats row for {}",
-    market.as_str()
-  );
-
-  let market_stats = client
-    .execute(&GetMarketStats::new(market.clone()))
-    .expect("GetMarketStats")
-    .into_body();
-  assert!(
-    !market_stats.mark_price().is_zero(),
-    "expected non-zero mark price for {}",
-    market.as_str()
-  );
-
-  let orderbook = client
-    .execute(&GetOrderBook::new(market.clone()))
-    .expect("GetOrderBook")
-    .into_body();
-  assert_eq!(orderbook.market(), &market);
-
-  let _trades = client
-    .execute(&GetPublicTrades::new(market.clone()))
-    .expect("GetPublicTrades")
-    .into_body();
-
-  let _trade_candles = client
-    .execute(&GetCandles::new(
-      market.clone(),
-      CandleType::Trades,
-      CandleInterval::Pt1h,
-      5,
-    ))
-    .expect("GetCandles (trades)")
-    .into_body();
-
-  let mark_candles = client
-    .execute(&GetCandles::new(
-      market.clone(),
-      CandleType::MarkPrices,
-      CandleInterval::Pt1h,
-      5,
-    ))
-    .expect("GetCandles (mark-prices)")
-    .into_body();
-  for candle in mark_candles.iter() {
-    assert!(candle.volume().is_none(), "mark-prices candles omit volume");
+  if let Some(status) = run_public_op(
+    &client,
+    &GetSystemStatus,
+    "GetSystemStatus",
+    &mut passed,
+    &mut failures,
+  ) && status.status().is_empty()
+  {
+    record_failure(
+      &mut failures,
+      "GetSystemStatus",
+      "system operationalStatus must be non-empty",
+    );
   }
 
-  let _index_candles = client
-    .execute(&GetCandles::new(
-      market.clone(),
-      CandleType::IndexPrices,
-      CandleInterval::Pt1h,
-      5,
-    ))
-    .expect("GetCandles (index-prices)")
-    .into_body();
+  if let Some(settings) = run_public_op(
+    &client,
+    &GetExchangeSettings,
+    "GetExchangeSettings",
+    &mut passed,
+    &mut failures,
+  ) && settings.starknet_contract_address().is_none()
+    && settings.stark_ex_contract_address().is_none()
+  {
+    record_failure(
+      &mut failures,
+      "GetExchangeSettings",
+      "expected contract address in GetExchangeSettings",
+    );
+  }
+
+  if let Some(starknet) = run_public_op(
+    &client,
+    &GetStarknetConfig,
+    "GetStarknetConfig",
+    &mut passed,
+    &mut failures,
+  ) {
+    if starknet.name() != network.starknet_domain().name() {
+      record_failure(
+        &mut failures,
+        "GetStarknetConfig",
+        format!(
+          "expected name {:?}, got {:?}",
+          network.starknet_domain().name(),
+          starknet.name()
+        ),
+      );
+    }
+    if starknet.chain_id() != network.starknet_domain().chain_id() {
+      record_failure(
+        &mut failures,
+        "GetStarknetConfig",
+        format!(
+          "expected chain_id {:?}, got {:?}",
+          network.starknet_domain().chain_id(),
+          starknet.chain_id()
+        ),
+      );
+    }
+  }
+
+  let all_markets = run_public_op(
+    &client,
+    &GetMarkets::new(),
+    "GetMarkets (all)",
+    &mut passed,
+    &mut failures,
+  );
+  if let Some(ref page) = all_markets
+    && page.data().is_empty()
+  {
+    record_failure(
+      &mut failures,
+      "GetMarkets (all)",
+      format!("expected at least one market on {network:?}"),
+    );
+  }
+
+  if let Some(paged_markets) = run_public_op(
+    &client,
+    &GetMarkets::new().with_limit(5),
+    "GetMarkets (paginated)",
+    &mut passed,
+    &mut failures,
+  ) && paged_markets.data().is_empty()
+  {
+    record_failure(
+      &mut failures,
+      "GetMarkets (paginated)",
+      "returned empty market page",
+    );
+  }
+
+  let active_market = all_markets.as_ref().and_then(|page| {
+    page
+      .data()
+      .iter()
+      .find(|m| m.name().as_str() == "BTC-USD" && m.active())
+      .or_else(|| page.data().iter().find(|m| m.is_perpetual() && m.active()))
+      .or_else(|| page.data().first())
+      .map(|m| m.name().clone())
+  });
+
+  if let Some(all_stats) = run_public_op(
+    &client,
+    &GetMarketsStats::new(),
+    "GetMarketsStats (all)",
+    &mut passed,
+    &mut failures,
+  ) && all_stats.is_empty()
+  {
+    record_failure(
+      &mut failures,
+      "GetMarketsStats (all)",
+      "returned empty stats list",
+    );
+  }
 
   let end = now_ms();
   let start = end - 24 * 60 * 60 * 1_000;
-  let _funding = client
-    .execute(
+
+  if let Some(ref market) = active_market {
+    if let Some(stats_rows) = run_public_op(
+      &client,
+      &GetMarketsStats::new().with_markets(ThinVec::from_slice(core::slice::from_ref(market))),
+      "GetMarketsStats (filtered)",
+      &mut passed,
+      &mut failures,
+    ) && stats_rows.is_empty()
+    {
+      record_failure(
+        &mut failures,
+        "GetMarketsStats (filtered)",
+        format!("expected stats row for {}", market.as_str()),
+      );
+    }
+
+    if let Some(market_stats) = run_public_op(
+      &client,
+      &GetMarketStats::new(market.clone()),
+      "GetMarketStats",
+      &mut passed,
+      &mut failures,
+    ) && market_stats.mark_price().is_zero()
+    {
+      record_failure(
+        &mut failures,
+        "GetMarketStats",
+        format!("expected non-zero mark price for {}", market.as_str()),
+      );
+    }
+
+    if let Some(orderbook) = run_public_op(
+      &client,
+      &GetOrderBook::new(market.clone()),
+      "GetOrderBook",
+      &mut passed,
+      &mut failures,
+    ) && orderbook.market() != market
+    {
+      record_failure(
+        &mut failures,
+        "GetOrderBook",
+        format!(
+          "expected market {}, got {}",
+          market.as_str(),
+          orderbook.market().as_str()
+        ),
+      );
+    }
+
+    let _ = run_public_op(
+      &client,
+      &GetPublicTrades::new(market.clone()),
+      "GetPublicTrades",
+      &mut passed,
+      &mut failures,
+    );
+
+    let _ = run_public_op(
+      &client,
+      &GetCandles::new(market.clone(), CandleType::Trades, CandleInterval::Pt1h, 5),
+      "GetCandles (trades)",
+      &mut passed,
+      &mut failures,
+    );
+
+    if let Some(mark_candles) = run_public_op(
+      &client,
+      &GetCandles::new(
+        market.clone(),
+        CandleType::MarkPrices,
+        CandleInterval::Pt1h,
+        5,
+      ),
+      "GetCandles (mark-prices)",
+      &mut passed,
+      &mut failures,
+    ) {
+      for candle in mark_candles.iter() {
+        if candle.volume().is_some() {
+          record_failure(
+            &mut failures,
+            "GetCandles (mark-prices)",
+            "mark-prices candles should omit volume",
+          );
+          break;
+        }
+      }
+    }
+
+    let _ = run_public_op(
+      &client,
+      &GetCandles::new(
+        market.clone(),
+        CandleType::IndexPrices,
+        CandleInterval::Pt1h,
+        5,
+      ),
+      "GetCandles (index-prices)",
+      &mut passed,
+      &mut failures,
+    );
+
+    let _ = run_public_op(
+      &client,
       &GetFundingHistory::new(
         market.clone(),
         TimestampMs::new(start),
         TimestampMs::new(end),
       )
       .with_limit(5),
-    )
-    .expect("GetFundingHistory")
-    .into_body();
+      "GetFundingHistory",
+      &mut passed,
+      &mut failures,
+    );
 
-  let _open_interest = client
-    .execute(
+    let _ = run_public_op(
+      &client,
       &GetOpenInterests::new(
         market.clone(),
         OpenInterestInterval::Pt1h,
@@ -242,217 +458,1108 @@ fn tier0_public_rest_strict_serde() {
         TimestampMs::new(end),
       )
       .with_limit(5),
-    )
-    .expect("GetOpenInterests")
-    .into_body();
+      "GetOpenInterests",
+      &mut passed,
+      &mut failures,
+    );
+  } else {
+    record_failure(
+      &mut failures,
+      "market-scoped public reads",
+      "skipped because GetMarkets returned no markets",
+    );
+  }
 
-  let assets = client
-    .execute(&GetAssets::new())
-    .expect("GetAssets")
-    .into_body();
-  assert!(
-    !assets.is_empty(),
-    "expected at least one asset on {network:?}"
+  let assets = run_public_op(
+    &client,
+    &GetAssets::new(),
+    "GetAssets",
+    &mut passed,
+    &mut failures,
+  );
+  if let Some(ref list) = assets
+    && list.is_empty()
+  {
+    record_failure(
+      &mut failures,
+      "GetAssets",
+      format!("expected at least one asset on {network:?}"),
+    );
+  }
+
+  let target_asset = assets.as_ref().and_then(|list| {
+    list
+      .iter()
+      .find(|a| a.active() && a.is_vault_share() == Some(true))
+      .or_else(|| list.iter().find(|a| a.active() && a.is_collateral()))
+      .or_else(|| list.first())
+      .map(|a| a.name().clone())
+  });
+  if let Some(asset_name) = target_asset {
+    let _ = run_public_op(
+      &client,
+      &GetAssetPrice::new(asset_name),
+      "GetAssetPrice",
+      &mut passed,
+      &mut failures,
+    );
+  } else {
+    record_failure(
+      &mut failures,
+      "GetAssetPrice",
+      "skipped because GetAssets returned no assets",
+    );
+  }
+
+  let _ = run_public_op(
+    &client,
+    &GetVaultSummary,
+    "GetVaultSummary",
+    &mut passed,
+    &mut failures,
+  );
+  let _ = run_public_op(
+    &client,
+    &GetVaultPerformance::new().with_interval(Utf8Bytes::copy_from_str("WEEK")),
+    "GetVaultPerformance",
+    &mut passed,
+    &mut failures,
   );
 
-  let _usd_price = client
-    .execute(&GetAssetPrice::new("USD"))
-    .expect("GetAssetPrice")
-    .into_body();
+  let _ = run_public_op(
+    &client,
+    &GetInterestRateCurves::new().with_interval(Utf8Bytes::copy_from_str("DAY")),
+    "GetInterestRateCurves",
+    &mut passed,
+    &mut failures,
+  );
+  let _ = run_public_op(
+    &client,
+    &GetLatestInterestRateCurves::new(),
+    "GetLatestInterestRateCurves",
+    &mut passed,
+    &mut failures,
+  );
 
-  let _vault_summary = client
-    .execute(&GetVaultSummary)
-    .expect("GetVaultSummary")
-    .into_body();
-  let _vault_perf = client
-    .execute(&GetVaultPerformance::new().with_interval(Utf8Bytes::copy_from_str("WEEK")))
-    .expect("GetVaultPerformance")
-    .into_body();
+  if let Some(dashboard) = run_public_op(
+    &client,
+    &GetBuilderDashboard,
+    "GetBuilderDashboard",
+    &mut passed,
+    &mut failures,
+  ) {
+    eprintln!(
+      "GetBuilderDashboard ({network:?}): total={} day={} week={} month={} daily={}",
+      dashboard.total().len(),
+      dashboard.day().len(),
+      dashboard.week().len(),
+      dashboard.month().len(),
+      dashboard.daily().len(),
+    );
+  }
 
-  let _rate_curves = client
-    .execute(&GetInterestRateCurves::new().with_interval(Utf8Bytes::copy_from_str("DAY")))
-    .expect("GetInterestRateCurves")
-    .into_body();
-  let _latest_curves = client
-    .execute(&GetLatestInterestRateCurves::new())
-    .expect("GetLatestInterestRateCurves")
-    .into_body();
+  assert!(
+    failures.is_empty(),
+    "tier0_public_rest_strict_serde ({network:?}): {} failure(s) ({passed} passed):\n- {}",
+    failures.len(),
+    failures.join("\n- ")
+  );
 
   eprintln!(
-    "tier0_public_rest_strict_serde ({network:?}): OK — {} markets, {} assets, primary={}",
-    all_markets.data().len(),
-    assets.len(),
-    market.as_str()
+    "tier0_public_rest_strict_serde ({network:?}): OK — passed={passed}, markets={}, assets={}, primary={}",
+    all_markets.as_ref().map_or(0, |m| m.data().len()),
+    assets.as_ref().map_or(0, ThinVec::len),
+    active_market.as_ref().map_or("<none>", MarketName::as_str),
   );
+}
+
+#[cfg(feature = "reqwest")]
+#[tokio::test]
+#[ignore = "hits live Extended public REST endpoints via reqwest"]
+async fn tier0_public_rest_strict_serde_async() {
+  let network = live_network();
+  let client =
+    ReqwestHttpClient::from_options(&EndpointOptions::official(network), &live_http_options())
+      .expect("build reqwest client");
+  let mut passed = 0usize;
+  let mut failures: Vec<String> = Vec::new();
+
+  match client.execute(&GetSystemStatus).await {
+    Ok(resp) => {
+      passed += 1;
+      if resp.into_body().status().is_empty() {
+        record_failure(
+          &mut failures,
+          "async GetSystemStatus",
+          "empty operationalStatus",
+        );
+      }
+    }
+    Err(err) => record_failure(
+      &mut failures,
+      "async GetSystemStatus",
+      format_public_http_error(&err),
+    ),
+  }
+  pace_async().await;
+
+  match client.execute(&GetStarknetConfig).await {
+    Ok(resp) => {
+      passed += 1;
+      let cfg = resp.into_body();
+      if cfg.chain_id() != network.starknet_domain().chain_id() {
+        record_failure(
+          &mut failures,
+          "async GetStarknetConfig",
+          format!(
+            "expected chain_id {:?}, got {:?}",
+            network.starknet_domain().chain_id(),
+            cfg.chain_id()
+          ),
+        );
+      }
+    }
+    Err(err) => record_failure(
+      &mut failures,
+      "async GetStarknetConfig",
+      format_public_http_error(&err),
+    ),
+  }
+  pace_async().await;
+
+  match client.execute(&GetMarkets::new().with_limit(5)).await {
+    Ok(resp) => {
+      passed += 1;
+      if resp.into_body().data().is_empty() {
+        record_failure(
+          &mut failures,
+          "async GetMarkets",
+          "returned empty market page",
+        );
+      }
+    }
+    Err(err) => record_failure(
+      &mut failures,
+      "async GetMarkets",
+      format_public_http_error(&err),
+    ),
+  }
+  pace_async().await;
+
+  match client.execute(&GetBuilderDashboard).await {
+    Ok(_) => passed += 1,
+    Err(err) => record_failure(
+      &mut failures,
+      "async GetBuilderDashboard",
+      format_public_http_error(&err),
+    ),
+  }
+  pace_async().await;
+
+  match client.execute(&GetVaultSummary).await {
+    Ok(_) => passed += 1,
+    Err(err) => record_failure(
+      &mut failures,
+      "async GetVaultSummary",
+      format_public_http_error(&err),
+    ),
+  }
+
+  assert!(
+    failures.is_empty(),
+    "tier0_public_rest_strict_serde_async ({network:?}): {} failure(s) ({passed} passed):\n- {}",
+    failures.len(),
+    failures.join("\n- ")
+  );
+
+  eprintln!("tier0_public_rest_strict_serde_async ({network:?}): OK — passed={passed}");
 }
 
 #[test]
 #[ignore = "hits live Extended public WebSocket v1 streams"]
 fn tier0_public_ws_v1_strict_serde() {
   let network = live_network();
-  let options = WsClientOptions::official(network);
+  let http = http_client(network);
+  let market = pick_active_perp_market(&http);
+  let options = live_ws_options(network);
+  let mut failures: Vec<String> = Vec::new();
 
   // 1. Full L2 orderbook stream immediately sends an initial SNAPSHOT on both Mainnet and Testnet.
-  let ob_stream =
-    WsV1Stream::Orderbooks(WsV1OrderbooksStream::new().with_market(MarketName::from("BTC-USD")));
-  let mut ob_client =
-    TungsteniteWsV1Client::connect_default(ob_stream, &options).expect("connect WS v1 orderbooks");
-  let ob_deadline = Instant::now() + Duration::from_secs(20);
-  let mut book = L2BookState::new("BTC-USD");
-  let mut got_ob = false;
-  while Instant::now() < ob_deadline && !got_ob {
-    let remaining = ob_deadline.saturating_duration_since(Instant::now());
-    if let Some(events) = ob_client
-      .next_events::<WsOrderBookData>(Some(remaining.min(Duration::from_secs(5))))
-      .expect("read WS v1 orderbook frame")
-    {
-      for ev in events {
-        if let WsV1Event::Message(env) = ev {
-          assert_eq!(env.data().market().as_str(), "BTC-USD");
-          assert!(env.seq() >= 1);
-          book
-            .apply_ws_v1_envelope(&env)
-            .expect("apply WS v1 orderbook envelope");
-          got_ob = true;
-          break;
+  let ob_stream = WsV1Stream::Orderbooks(WsV1OrderbooksStream::new().with_market(market.clone()));
+  match TungsteniteWsV1Client::connect_default(ob_stream, &options) {
+    Ok(mut ob_client) => {
+      let deadline = Instant::now() + Duration::from_secs(20);
+      let mut book = L2BookState::new(market.clone());
+      let mut got_ob = false;
+      while Instant::now() < deadline && !got_ob {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match ob_client.next_events::<WsOrderBookData>(Some(remaining.min(Duration::from_secs(5))))
+        {
+          Ok(Some(events)) => {
+            for ev in events {
+              if let WsV1Event::Message(env) = ev {
+                if env.data().market() != &market {
+                  record_failure(
+                    &mut failures,
+                    "WS v1 orderbooks",
+                    format!(
+                      "expected market {}, got {}",
+                      market.as_str(),
+                      env.data().market().as_str()
+                    ),
+                  );
+                }
+                if env.seq() < 1 {
+                  record_failure(&mut failures, "WS v1 orderbooks", "seq < 1");
+                }
+                if let Err(err) = book.apply_ws_v1_envelope(&env) {
+                  record_failure(&mut failures, "WS v1 orderbooks (apply L2BookState)", err);
+                }
+                got_ob = true;
+                break;
+              }
+            }
+          }
+          Ok(None) => {}
+          Err(err) => {
+            record_failure(&mut failures, "WS v1 orderbooks", format_ws_error(&err));
+            break;
+          }
         }
       }
+      if !got_ob {
+        record_failure(
+          &mut failures,
+          "WS v1 orderbooks",
+          format!("no frame received for {} on {network:?}", market.as_str()),
+        );
+      }
+      let _ = ob_client.close();
     }
+    Err(err) => record_failure(
+      &mut failures,
+      "WS v1 orderbooks (connect)",
+      format_ws_error(&err),
+    ),
   }
-  assert!(
-    got_ob,
-    "expected at least one WS v1 orderbook frame on {network:?}"
-  );
-  let _ = ob_client.close();
 
   // 2. Mark price stream emits `MP` frames continuously on both Mainnet and Testnet.
-  let mark_stream = WsV1Stream::MarkPrices(Some(MarketName::from("BTC-USD")));
-  let mut mark_client = TungsteniteWsV1Client::connect_default(mark_stream, &options)
-    .expect("connect WS v1 mark prices");
-  let mark_deadline = Instant::now() + Duration::from_secs(20);
-  let mut got_mark = false;
-  while Instant::now() < mark_deadline && !got_mark {
-    let remaining = mark_deadline.saturating_duration_since(Instant::now());
-    if let Some(events) = mark_client
-      .next_events::<WsPriceData>(Some(remaining.min(Duration::from_secs(5))))
-      .expect("read WS v1 mark price frame")
-    {
-      for ev in events {
-        if let WsV1Event::Message(env) = ev {
-          assert_eq!(env.data().market().as_str(), "BTC-USD");
-          assert!(!env.data().price().is_zero());
-          assert!(env.seq() >= 1);
-          got_mark = true;
-          break;
+  match TungsteniteWsV1Client::connect_default(
+    WsV1Stream::MarkPrices(Some(market.clone())),
+    &options,
+  ) {
+    Ok(mut mark_client) => {
+      let deadline = Instant::now() + Duration::from_secs(20);
+      let mut got_mark = false;
+      while Instant::now() < deadline && !got_mark {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match mark_client.next_events::<WsPriceData>(Some(remaining.min(Duration::from_secs(5)))) {
+          Ok(Some(events)) => {
+            for ev in events {
+              if let WsV1Event::Message(env) = ev {
+                if env.data().market() != &market || env.data().price().is_zero() || env.seq() < 1 {
+                  record_failure(
+                    &mut failures,
+                    "WS v1 prices/mark",
+                    format!(
+                      "invalid mark price envelope: market={}, price={}, seq={}",
+                      env.data().market().as_str(),
+                      env.data().price(),
+                      env.seq()
+                    ),
+                  );
+                }
+                got_mark = true;
+                break;
+              }
+            }
+          }
+          Ok(None) => {}
+          Err(err) => {
+            record_failure(&mut failures, "WS v1 prices/mark", format_ws_error(&err));
+            break;
+          }
         }
       }
+      if !got_mark {
+        record_failure(
+          &mut failures,
+          "WS v1 prices/mark",
+          format!("no frame received for {} on {network:?}", market.as_str()),
+        );
+      }
+      let _ = mark_client.close();
     }
+    Err(err) => record_failure(
+      &mut failures,
+      "WS v1 prices/mark (connect)",
+      format_ws_error(&err),
+    ),
   }
-  assert!(
-    got_mark,
-    "expected at least one WS v1 mark price frame on {network:?}"
-  );
-  let _ = mark_client.close();
 
-  eprintln!("tier0_public_ws_v1_strict_serde ({network:?}): OK");
+  // 3. Index price stream emits `IP` frames continuously on both Mainnet and Testnet.
+  match TungsteniteWsV1Client::connect_default(
+    WsV1Stream::IndexPrices(Some(market.clone())),
+    &options,
+  ) {
+    Ok(mut idx_client) => {
+      let deadline = Instant::now() + Duration::from_secs(20);
+      let mut got_idx = false;
+      while Instant::now() < deadline && !got_idx {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match idx_client.next_events::<WsPriceData>(Some(remaining.min(Duration::from_secs(5)))) {
+          Ok(Some(events)) => {
+            for ev in events {
+              if let WsV1Event::Message(env) = ev {
+                if env.data().market() != &market || env.data().price().is_zero() || env.seq() < 1 {
+                  record_failure(
+                    &mut failures,
+                    "WS v1 prices/index",
+                    format!(
+                      "invalid index price envelope: market={}, price={}, seq={}",
+                      env.data().market().as_str(),
+                      env.data().price(),
+                      env.seq()
+                    ),
+                  );
+                }
+                got_idx = true;
+                break;
+              }
+            }
+          }
+          Ok(None) => {}
+          Err(err) => {
+            record_failure(&mut failures, "WS v1 prices/index", format_ws_error(&err));
+            break;
+          }
+        }
+      }
+      if !got_idx {
+        record_failure(
+          &mut failures,
+          "WS v1 prices/index",
+          format!("no frame received for {} on {network:?}", market.as_str()),
+        );
+      }
+      let _ = idx_client.close();
+    }
+    Err(err) => record_failure(
+      &mut failures,
+      "WS v1 prices/index (connect)",
+      format_ws_error(&err),
+    ),
+  }
+
+  // 4. Public trades stream pushes recent trades immediately on connect on both networks.
+  match TungsteniteWsV1Client::connect_default(
+    WsV1Stream::PublicTrades(Some(market.clone())),
+    &options,
+  ) {
+    Ok(mut trades_client) => {
+      let deadline = Instant::now() + Duration::from_secs(20);
+      let mut got_trades = false;
+      while Instant::now() < deadline && !got_trades {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match trades_client
+          .next_events::<ThinVec<PublicTrade>>(Some(remaining.min(Duration::from_secs(5))))
+        {
+          Ok(Some(events)) => {
+            for ev in events {
+              if let WsV1Event::Message(env) = ev {
+                if env.seq() < 1 {
+                  record_failure(&mut failures, "WS v1 publicTrades", "seq < 1");
+                }
+                got_trades = true;
+                break;
+              }
+            }
+          }
+          Ok(None) => {}
+          Err(err) => {
+            record_failure(&mut failures, "WS v1 publicTrades", format_ws_error(&err));
+            break;
+          }
+        }
+      }
+      if !got_trades {
+        record_failure(
+          &mut failures,
+          "WS v1 publicTrades",
+          format!("no frame received for {} on {network:?}", market.as_str()),
+        );
+      }
+      let _ = trades_client.close();
+    }
+    Err(err) => record_failure(
+      &mut failures,
+      "WS v1 publicTrades (connect)",
+      format_ws_error(&err),
+    ),
+  }
+
+  // 5. Mark-price candles stream pushes live 1-minute bars on both networks.
+  let candle_stream = WsV1Stream::Candles(WsV1CandlesStream::new(
+    market.clone(),
+    CandleType::MarkPrices,
+    CandleInterval::Pt1m,
+  ));
+  match TungsteniteWsV1Client::connect_default(candle_stream, &options) {
+    Ok(mut candles_client) => {
+      let deadline = Instant::now() + Duration::from_secs(20);
+      let mut got_candles = false;
+      while Instant::now() < deadline && !got_candles {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match candles_client
+          .next_events::<ThinVec<Candle>>(Some(remaining.min(Duration::from_secs(5))))
+        {
+          Ok(Some(events)) => {
+            for ev in events {
+              if let WsV1Event::Message(env) = ev {
+                if env.seq() < 1 {
+                  record_failure(&mut failures, "WS v1 candles", "seq < 1");
+                }
+                got_candles = true;
+                break;
+              }
+            }
+          }
+          Ok(None) => {}
+          Err(err) => {
+            record_failure(&mut failures, "WS v1 candles", format_ws_error(&err));
+            break;
+          }
+        }
+      }
+      if !got_candles {
+        record_failure(
+          &mut failures,
+          "WS v1 candles",
+          format!("no frame received for {} on {network:?}", market.as_str()),
+        );
+      }
+      let _ = candles_client.close();
+    }
+    Err(err) => record_failure(
+      &mut failures,
+      "WS v1 candles (connect)",
+      format_ws_error(&err),
+    ),
+  }
+
+  assert!(
+    failures.is_empty(),
+    "tier0_public_ws_v1_strict_serde ({network:?}, market={}): {} failure(s):\n- {}",
+    market.as_str(),
+    failures.len(),
+    failures.join("\n- ")
+  );
+
+  eprintln!(
+    "tier0_public_ws_v1_strict_serde ({network:?}, market={}): OK",
+    market.as_str()
+  );
+}
+
+#[cfg(feature = "tokio-tungstenite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "hits live Extended public WebSocket v1 streams via tokio-tungstenite"]
+async fn tier0_public_ws_v1_strict_serde_async() {
+  let network = live_network();
+  let http = http_client(network);
+  let market = pick_active_perp_market(&http);
+  let options = live_ws_options(network);
+  let mut failures: Vec<String> = Vec::new();
+
+  // 1. Async WS v1 orderbooks snapshot + L2BookState application.
+  let ob_stream = WsV1Stream::Orderbooks(WsV1OrderbooksStream::new().with_market(market.clone()));
+  match TokioTungsteniteWsV1Client::connect_default(ob_stream, &options).await {
+    Ok(mut ob_client) => {
+      let deadline = Instant::now() + Duration::from_secs(20);
+      let mut book = L2BookState::new(market.clone());
+      let mut got_ob = false;
+      while Instant::now() < deadline && !got_ob {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(
+          remaining.min(Duration::from_secs(5)),
+          ob_client.next_events::<WsOrderBookData>(),
+        )
+        .await
+        {
+          Ok(Ok(events)) => {
+            for ev in events {
+              if let WsV1Event::Message(env) = ev {
+                if env.data().market() != &market {
+                  record_failure(
+                    &mut failures,
+                    "async WS v1 orderbooks",
+                    format!(
+                      "expected market {}, got {}",
+                      market.as_str(),
+                      env.data().market().as_str()
+                    ),
+                  );
+                }
+                if let Err(err) = book.apply_ws_v1_envelope(&env) {
+                  record_failure(&mut failures, "async WS v1 orderbooks (L2BookState)", err);
+                }
+                got_ob = true;
+                break;
+              }
+            }
+          }
+          Ok(Err(err)) => {
+            record_failure(
+              &mut failures,
+              "async WS v1 orderbooks",
+              format_ws_error(&err),
+            );
+            break;
+          }
+          Err(_) => {}
+        }
+      }
+      if !got_ob {
+        record_failure(
+          &mut failures,
+          "async WS v1 orderbooks",
+          format!("no frame received for {} on {network:?}", market.as_str()),
+        );
+      }
+      let _ = ob_client.close().await;
+    }
+    Err(err) => record_failure(
+      &mut failures,
+      "async WS v1 orderbooks (connect)",
+      format_ws_error(&err),
+    ),
+  }
+
+  // 2. Async WS v1 mark prices stream.
+  match TokioTungsteniteWsV1Client::connect_default(
+    WsV1Stream::MarkPrices(Some(market.clone())),
+    &options,
+  )
+  .await
+  {
+    Ok(mut mark_client) => {
+      let deadline = Instant::now() + Duration::from_secs(20);
+      let mut got_mark = false;
+      while Instant::now() < deadline && !got_mark {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(
+          remaining.min(Duration::from_secs(5)),
+          mark_client.next_events::<WsPriceData>(),
+        )
+        .await
+        {
+          Ok(Ok(events)) => {
+            for ev in events {
+              if let WsV1Event::Message(env) = ev {
+                if env.data().market() != &market || env.data().price().is_zero() {
+                  record_failure(
+                    &mut failures,
+                    "async WS v1 prices/mark",
+                    format!(
+                      "invalid mark price payload: market={}, price={}",
+                      env.data().market().as_str(),
+                      env.data().price()
+                    ),
+                  );
+                }
+                got_mark = true;
+                break;
+              }
+            }
+          }
+          Ok(Err(err)) => {
+            record_failure(
+              &mut failures,
+              "async WS v1 prices/mark",
+              format_ws_error(&err),
+            );
+            break;
+          }
+          Err(_) => {}
+        }
+      }
+      if !got_mark {
+        record_failure(
+          &mut failures,
+          "async WS v1 prices/mark",
+          format!("no frame received for {} on {network:?}", market.as_str()),
+        );
+      }
+      let _ = mark_client.close().await;
+    }
+    Err(err) => record_failure(
+      &mut failures,
+      "async WS v1 prices/mark (connect)",
+      format_ws_error(&err),
+    ),
+  }
+
+  assert!(
+    failures.is_empty(),
+    "tier0_public_ws_v1_strict_serde_async ({network:?}, market={}): {} failure(s):\n- {}",
+    market.as_str(),
+    failures.len(),
+    failures.join("\n- ")
+  );
+
+  eprintln!(
+    "tier0_public_ws_v1_strict_serde_async ({network:?}, market={}): OK",
+    market.as_str()
+  );
 }
 
 #[test]
 #[ignore = "hits live Extended public WebSocket v2 RPC stream"]
 fn tier0_public_ws_v2_strict_serde() {
   let network = live_network();
-  let options = WsClientOptions::official(network);
+  let http = http_client(network);
+  let market = pick_active_perp_market(&http);
+  let options = live_ws_options(network);
   let mut client = TungsteniteWsV2Client::connect_default(&options).expect("connect WS v2 /v2/rpc");
 
+  let mut failures: Vec<String> = Vec::new();
   let _ = client.request_ping().expect("send WS v2 ping");
-  let topic = client
+
+  let book_topic = client
     .subscribe(WsV2SubscribeParams::Orderbooks(
       WsV2OrderbooksSelector::new()
-        .with_market(MarketName::from("BTC-USD"))
+        .with_market(market.clone())
         .with_depth(WsV2BookDepth::Top),
     ))
     .expect("subscribe WS v2 orderbooks");
-  assert_eq!(topic.as_str(), "orderbooks.1.BTC-USD");
+  let mark_topic = client
+    .subscribe(WsV2SubscribeParams::Prices(
+      WsV2PricesSelector::new(WsV2PriceType::Mark).with_market(market.clone()),
+    ))
+    .expect("subscribe WS v2 prices.mark");
+  let index_topic = client
+    .subscribe(WsV2SubscribeParams::Prices(
+      WsV2PricesSelector::new(WsV2PriceType::Index).with_market(market.clone()),
+    ))
+    .expect("subscribe WS v2 prices.index");
+  let trades_topic = client
+    .subscribe(WsV2SubscribeParams::Trades(
+      WsV2MarketSelector::new().with_market(market.clone()),
+    ))
+    .expect("subscribe WS v2 trades");
+  let candles_topic = client
+    .subscribe(WsV2SubscribeParams::Candles(WsV2CandlesSelector::new(
+      WsV2CandleType::Mark,
+      market.clone(),
+      CandleInterval::Pt1m,
+    )))
+    .expect("subscribe WS v2 candles");
+  let funding_topic = client
+    .subscribe(WsV2SubscribeParams::FundingRates(
+      WsV2MarketSelector::new().with_market(market.clone()),
+    ))
+    .expect("subscribe WS v2 funding-rates");
+
+  let expected_topics: BTreeSet<String> = [
+    book_topic.as_str(),
+    mark_topic.as_str(),
+    index_topic.as_str(),
+    trades_topic.as_str(),
+    candles_topic.as_str(),
+    funding_topic.as_str(),
+  ]
+  .into_iter()
+  .map(str::to_owned)
+  .collect();
+
   let _ = client
     .request_list_subscriptions()
     .expect("send WS v2 list-subscriptions");
 
   let mut saw_pong = false;
-  let mut saw_subscribed = false;
+  let mut confirmed: BTreeSet<String> = BTreeSet::new();
   let mut saw_listed = false;
-  let mut saw_push = false;
-  let mut book = L2BookState::new("BTC-USD");
+  let mut saw_book = false;
+  let mut saw_mark = false;
+  let mut saw_index = false;
+  let mut saw_trades = false;
+  let mut saw_candles = false;
+  let mut book = L2BookState::new(market.clone());
 
-  let deadline = Instant::now() + Duration::from_secs(20);
-  while Instant::now() < deadline && !(saw_pong && saw_subscribed && saw_listed && saw_push) {
+  let deadline = Instant::now() + Duration::from_secs(25);
+  while Instant::now() < deadline
+    && !(saw_pong
+      && confirmed.len() == expected_topics.len()
+      && saw_listed
+      && saw_book
+      && saw_mark
+      && saw_index
+      && saw_trades
+      && saw_candles)
+  {
     let remaining = deadline.saturating_duration_since(Instant::now());
-    if let Some(ev) = client
-      .next_event(Some(remaining.min(Duration::from_secs(5))))
-      .expect("read WS v2 event")
-    {
-      match ev {
+    match client.next_event(Some(remaining.min(Duration::from_secs(5)))) {
+      Ok(Some(ev)) => match ev {
         WsV2Event::Pong(_) => saw_pong = true,
         WsV2Event::Subscribed(t) => {
-          assert_eq!(t.as_str(), topic.as_str());
-          saw_subscribed = true;
+          confirmed.insert(t.as_str().to_owned());
         }
         WsV2Event::SubscriptionsListed(list) => {
-          assert!(
-            list.iter().any(|item| item.as_str() == topic.as_str()),
-            "expected {} in list-subscriptions result",
-            topic.as_str()
-          );
+          if !list.iter().any(|item| item.as_str() == book_topic.as_str()) {
+            record_failure(
+              &mut failures,
+              "WS v2 list-subscriptions",
+              format!(
+                "expected {} in list-subscriptions result",
+                book_topic.as_str()
+              ),
+            );
+          }
           saw_listed = true;
         }
         WsV2Event::Push(push) => match &*push {
           WsV2PushMessage::OrderbookSnapshot(env) | WsV2PushMessage::OrderbookDelta(env) => {
-            book
-              .apply_ws_v2_push(env)
-              .expect("apply WS v2 orderbook push");
-            saw_push = true;
+            if let Err(err) = book.apply_ws_v2_push(env) {
+              record_failure(&mut failures, "WS v2 orderbooks (L2BookState)", err);
+            }
+            saw_book = true;
           }
-          other => panic!("unexpected WS v2 push variant: {other:?}"),
+          WsV2PushMessage::MarkPrice(env) => {
+            if env.data().is_none_or(|d| d.price().is_zero()) {
+              record_failure(&mut failures, "WS v2 PRICES.MP", "missing or zero price");
+            }
+            saw_mark = true;
+          }
+          WsV2PushMessage::IndexPrice(env) => {
+            if env.data().is_none_or(|d| d.price().is_zero()) {
+              record_failure(&mut failures, "WS v2 PRICES.IP", "missing or zero price");
+            }
+            saw_index = true;
+          }
+          WsV2PushMessage::Trades(_) => saw_trades = true,
+          WsV2PushMessage::Candles(_) => saw_candles = true,
+          WsV2PushMessage::FundingRates(_) => {}
+          other => record_failure(
+            &mut failures,
+            "WS v2 push",
+            format!("unexpected WS v2 push variant: {other:?}"),
+          ),
         },
-        WsV2Event::RpcError(err) => panic!("WS v2 RPC error: {err:?}"),
-        WsV2Event::SequenceGap(gap) => panic!("WS v2 sequence gap: {gap:?}"),
-        WsV2Event::PingTimeout => panic!("WS v2 ping timeout"),
-        WsV2Event::SilenceTimeout => panic!("WS v2 silence timeout"),
+        WsV2Event::RpcError(err) => {
+          record_failure(&mut failures, "WS v2 RPC error", format!("{err:?}"));
+          break;
+        }
+        WsV2Event::SequenceGap(gap) => {
+          record_failure(&mut failures, "WS v2 sequence gap", format!("{gap:?}"));
+          break;
+        }
+        WsV2Event::PingTimeout => {
+          record_failure(&mut failures, "WS v2", "ping timeout");
+          break;
+        }
+        WsV2Event::SilenceTimeout => {
+          record_failure(&mut failures, "WS v2", "silence timeout");
+          break;
+        }
         _ => {}
+      },
+      Ok(None) => {}
+      Err(err) => {
+        record_failure(&mut failures, "WS v2 next_event", format_ws_error(&err));
+        break;
       }
     }
   }
-  assert!(saw_pong, "expected WS v2 pong");
-  assert!(saw_subscribed, "expected WS v2 subscribed ack");
-  assert!(saw_listed, "expected WS v2 list-subscriptions result");
-  assert!(saw_push, "expected WS v2 orderbook push");
 
-  assert!(
-    client
-      .unsubscribe(topic.as_str())
-      .expect("send WS v2 unsubscribe")
-  );
-  let unsub_deadline = Instant::now() + Duration::from_secs(15);
-  let mut saw_unsubscribed = false;
-  while Instant::now() < unsub_deadline && !saw_unsubscribed {
-    let remaining = unsub_deadline.saturating_duration_since(Instant::now());
-    if let Some(ev) = client
-      .next_event(Some(remaining.min(Duration::from_secs(5))))
-      .expect("read WS v2 unsubscribe event")
-    {
-      match ev {
-        WsV2Event::Unsubscribed(t) => {
-          assert_eq!(t.as_str(), topic.as_str());
+  if !saw_pong {
+    record_failure(&mut failures, "WS v2", "missing pong");
+  }
+  for expected in &expected_topics {
+    if !confirmed.contains(expected) {
+      record_failure(
+        &mut failures,
+        "WS v2 subscribe",
+        format!("missing subscribed ACK for `{expected}`"),
+      );
+    }
+  }
+  if !saw_listed {
+    record_failure(&mut failures, "WS v2", "missing list-subscriptions result");
+  }
+  if !saw_book {
+    record_failure(&mut failures, "WS v2", "missing orderbook push");
+  }
+  if !saw_mark {
+    record_failure(&mut failures, "WS v2", "missing PRICES.MP push");
+  }
+  if !saw_index {
+    record_failure(&mut failures, "WS v2", "missing PRICES.IP push");
+  }
+  if !saw_trades {
+    record_failure(&mut failures, "WS v2", "missing TRADES push");
+  }
+  if !saw_candles {
+    record_failure(&mut failures, "WS v2", "missing CANDLES push");
+  }
+
+  if client
+    .unsubscribe(book_topic.as_str())
+    .unwrap_or_else(|err| {
+      record_failure(&mut failures, "WS v2 unsubscribe", format_ws_error(&err));
+      false
+    })
+  {
+    let unsub_deadline = Instant::now() + Duration::from_secs(15);
+    let mut saw_unsubscribed = false;
+    while Instant::now() < unsub_deadline && !saw_unsubscribed {
+      let remaining = unsub_deadline.saturating_duration_since(Instant::now());
+      match client.next_event(Some(remaining.min(Duration::from_secs(5)))) {
+        Ok(Some(WsV2Event::Unsubscribed(t))) if t.as_str() == book_topic.as_str() => {
           saw_unsubscribed = true;
         }
-        WsV2Event::RpcError(err) => panic!("WS v2 unsubscribe RPC error: {err:?}"),
-        _ => {}
+        Ok(Some(WsV2Event::RpcError(err))) => {
+          record_failure(
+            &mut failures,
+            "WS v2 unsubscribe RPC error",
+            format!("{err:?}"),
+          );
+          break;
+        }
+        Ok(_) => {}
+        Err(err) => {
+          record_failure(
+            &mut failures,
+            "WS v2 unsubscribe next_event",
+            format_ws_error(&err),
+          );
+          break;
+        }
       }
     }
+    if !saw_unsubscribed {
+      record_failure(&mut failures, "WS v2", "missing unsubscribed ACK");
+    }
   }
-  assert!(saw_unsubscribed, "expected WS v2 unsubscribed ack");
 
   let _ = client.close();
-  eprintln!("tier0_public_ws_v2_strict_serde ({network:?}): OK");
+  assert!(
+    failures.is_empty(),
+    "tier0_public_ws_v2_strict_serde ({network:?}, market={}): {} failure(s):\n- {}",
+    market.as_str(),
+    failures.len(),
+    failures.join("\n- ")
+  );
+  eprintln!(
+    "tier0_public_ws_v2_strict_serde ({network:?}, market={}): OK",
+    market.as_str()
+  );
+}
+
+#[cfg(feature = "tokio-tungstenite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "hits live Extended public WebSocket v2 RPC stream via tokio-tungstenite"]
+async fn tier0_public_ws_v2_strict_serde_async() {
+  let network = live_network();
+  let http = http_client(network);
+  let market = pick_active_perp_market(&http);
+  let options = live_ws_options(network);
+  let mut client = TokioTungsteniteWsV2Client::connect_default(&options)
+    .await
+    .expect("async connect WS v2 /v2/rpc");
+
+  let mut failures: Vec<String> = Vec::new();
+  let _ = client.request_ping().await.expect("async send WS v2 ping");
+
+  let book_topic = client
+    .subscribe(WsV2SubscribeParams::Orderbooks(
+      WsV2OrderbooksSelector::new()
+        .with_market(market.clone())
+        .with_depth(WsV2BookDepth::Top),
+    ))
+    .await
+    .expect("async subscribe WS v2 orderbooks");
+  let mark_topic = client
+    .subscribe(WsV2SubscribeParams::Prices(
+      WsV2PricesSelector::new(WsV2PriceType::Mark).with_market(market.clone()),
+    ))
+    .await
+    .expect("async subscribe WS v2 prices.mark");
+  let _ = client
+    .request_list_subscriptions()
+    .await
+    .expect("async send WS v2 list-subscriptions");
+
+  let mut saw_pong = false;
+  let mut confirmed: BTreeSet<String> = BTreeSet::new();
+  let mut saw_listed = false;
+  let mut saw_book = false;
+  let mut saw_mark = false;
+  let mut book = L2BookState::new(market.clone());
+
+  let deadline = Instant::now() + Duration::from_secs(20);
+  while Instant::now() < deadline
+    && !(saw_pong && confirmed.len() == 2 && saw_listed && saw_book && saw_mark)
+  {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match tokio::time::timeout(remaining.min(Duration::from_secs(5)), client.next_event()).await {
+      Ok(Ok(ev)) => match ev {
+        WsV2Event::Pong(_) => saw_pong = true,
+        WsV2Event::Subscribed(t) => {
+          confirmed.insert(t.as_str().to_owned());
+        }
+        WsV2Event::SubscriptionsListed(list) => {
+          if !list.iter().any(|item| item.as_str() == book_topic.as_str()) {
+            record_failure(
+              &mut failures,
+              "async WS v2 list-subscriptions",
+              format!(
+                "expected {} in list-subscriptions result",
+                book_topic.as_str()
+              ),
+            );
+          }
+          saw_listed = true;
+        }
+        WsV2Event::Push(push) => match &*push {
+          WsV2PushMessage::OrderbookSnapshot(env) | WsV2PushMessage::OrderbookDelta(env) => {
+            if let Err(err) = book.apply_ws_v2_push(env) {
+              record_failure(&mut failures, "async WS v2 orderbooks (L2BookState)", err);
+            }
+            saw_book = true;
+          }
+          WsV2PushMessage::MarkPrice(env) => {
+            if env.data().is_none_or(|d| d.price().is_zero()) {
+              record_failure(
+                &mut failures,
+                "async WS v2 PRICES.MP",
+                "missing or zero price",
+              );
+            }
+            saw_mark = true;
+          }
+          other => record_failure(
+            &mut failures,
+            "async WS v2 push",
+            format!("unexpected async WS v2 push variant: {other:?}"),
+          ),
+        },
+        WsV2Event::RpcError(err) => {
+          record_failure(&mut failures, "async WS v2 RPC error", format!("{err:?}"));
+          break;
+        }
+        WsV2Event::SequenceGap(gap) => {
+          record_failure(
+            &mut failures,
+            "async WS v2 sequence gap",
+            format!("{gap:?}"),
+          );
+          break;
+        }
+        WsV2Event::PingTimeout => {
+          record_failure(&mut failures, "async WS v2", "ping timeout");
+          break;
+        }
+        WsV2Event::SilenceTimeout => {
+          record_failure(&mut failures, "async WS v2", "silence timeout");
+          break;
+        }
+        _ => {}
+      },
+      Ok(Err(err)) => {
+        record_failure(
+          &mut failures,
+          "async WS v2 next_event",
+          format_ws_error(&err),
+        );
+        break;
+      }
+      Err(_) => {}
+    }
+  }
+
+  if !saw_pong {
+    record_failure(&mut failures, "async WS v2", "missing pong");
+  }
+  for expected in [book_topic.as_str(), mark_topic.as_str()] {
+    if !confirmed.contains(expected) {
+      record_failure(
+        &mut failures,
+        "async WS v2 subscribe",
+        format!("missing subscribed ACK for `{expected}`"),
+      );
+    }
+  }
+  if !saw_listed {
+    record_failure(
+      &mut failures,
+      "async WS v2",
+      "missing list-subscriptions result",
+    );
+  }
+  if !saw_book {
+    record_failure(&mut failures, "async WS v2", "missing orderbook push");
+  }
+  if !saw_mark {
+    record_failure(&mut failures, "async WS v2", "missing PRICES.MP push");
+  }
+
+  if client
+    .unsubscribe(book_topic.as_str())
+    .await
+    .unwrap_or_else(|err| {
+      record_failure(
+        &mut failures,
+        "async WS v2 unsubscribe",
+        format_ws_error(&err),
+      );
+      false
+    })
+  {
+    let unsub_deadline = Instant::now() + Duration::from_secs(15);
+    let mut saw_unsubscribed = false;
+    while Instant::now() < unsub_deadline && !saw_unsubscribed {
+      let remaining = unsub_deadline.saturating_duration_since(Instant::now());
+      match tokio::time::timeout(remaining.min(Duration::from_secs(5)), client.next_event()).await {
+        Ok(Ok(WsV2Event::Unsubscribed(t))) if t.as_str() == book_topic.as_str() => {
+          saw_unsubscribed = true;
+        }
+        Ok(Ok(WsV2Event::RpcError(err))) => {
+          record_failure(
+            &mut failures,
+            "async WS v2 unsubscribe RPC error",
+            format!("{err:?}"),
+          );
+          break;
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => {
+          record_failure(
+            &mut failures,
+            "async WS v2 unsubscribe next_event",
+            format_ws_error(&err),
+          );
+          break;
+        }
+        Err(_) => {}
+      }
+    }
+    if !saw_unsubscribed {
+      record_failure(&mut failures, "async WS v2", "missing unsubscribed ACK");
+    }
+  }
+
+  let _ = client.close().await;
+  assert!(
+    failures.is_empty(),
+    "tier0_public_ws_v2_strict_serde_async ({network:?}, market={}): {} failure(s):\n- {}",
+    market.as_str(),
+    failures.len(),
+    failures.join("\n- ")
+  );
+  eprintln!(
+    "tier0_public_ws_v2_strict_serde_async ({network:?}, market={}): OK",
+    market.as_str()
+  );
 }
 
 fn format_decode_error(err: &DecodeError) -> String {

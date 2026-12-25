@@ -14,8 +14,8 @@ rust_decimal = { version = "1", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }
 serde_json = { version = "1", default-features = false }
 thiserror = { version = "2", default-features = false }
-tidecurl-transport = { version = "0.0.1", default-features = false }
-tidecurl-utils = { version = "0.0.1", default-features = false }
+tidecurl-transport = { version = "0.0.2", default-features = false }
+tidecurl-utils = { version = "0.0.2", default-features = false }
 vitrina = { version = "0.1", default-features = false, features = ["derive"] }
 
 xtencurl-types = { version = "0.0.3", path = "xtencurl-types", default-features = false }
@@ -35,7 +35,3 @@ incremental = false
 debug-assertions = false
 overflow-checks = false
 rpath = false
-
-[patch.crates-io]
-tidecurl-transport = { git = "https://github.com/tidesift/tidecurl", rev = "dcaf55356dd0d9227e9d60421db5058ae177efae" }
-tidecurl-utils = { git = "https://github.com/tidesift/tidecurl", rev = "dcaf55356dd0d9227e9d60421db5058ae177efae" }

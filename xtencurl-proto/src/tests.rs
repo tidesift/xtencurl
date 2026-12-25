@@ -451,13 +451,19 @@ mod serde_tests {
       "/api/v1/info/BTC-USD/open-interests?interval=PT1H&startTime=1000&endTime=2000"
     );
 
-    // Private operations enforce X-Api-Key.
+    // Public builder dashboard succeeds without an API key; private operations enforce X-Api-Key.
+    let bd_req = GetBuilderDashboard
+      .encode_request_for(&endpoints, None)
+      .unwrap();
+    assert_eq!(bd_req.path_and_query(), "/api/v1/info/builder/dashboard");
+    assert_eq!(bd_req.api_key(), None);
+
     assert!(matches!(
       GetBalance.encode_request_for(&endpoints, None),
       Err(EncodeError::MissingApiKey)
     ));
     assert!(matches!(
-      GetBuilderDashboard.encode_request_for(&endpoints, None),
+      GetBuilderTrades::new().encode_request_for(&endpoints, None),
       Err(EncodeError::MissingApiKey)
     ));
     let bal_req = GetBalance

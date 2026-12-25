@@ -1,0 +1,7 @@
+{"type":"PRICES.MP","data":{"m":"BTC-USD","p":"49474.770482499996","ts":0},"ts":1798206214001,"seq":0,"subscription":"prices.mark.BTC-USD"}
+{"type":"PRICES.IP","data":{"m":"BTC-USD","p":"49505.150296249994","ts":1798206214000},"ts":1798206214100,"seq":1,"subscription":"prices.index.BTC-USD"}
+{"type":"ORDERBOOKS.SNAPSHOT","data":{"t":"SNAPSHOT","m":"BTC-USD","b":[{"q":"5.86721","p":"49513"}],"a":[{"q":"0.98871","p":"49515"}],"d":"f"},"ts":1798206214200,"seq":2,"subscription":"orderbooks.BTC-USD"}
+{"type":"ORDERBOOKS.DELTA","data":{"t":"DELTA","m":"BTC-USD","b":[{"q":"0.98861","p":"49514","c":"0.98861"}],"a":[{"q":"-0.0001","p":"49515","c":"0.98861"}],"d":"f"},"ts":1798206214300,"seq":3,"subscription":"orderbooks.BTC-USD"}
+{"type":"TRADES","data":[{"i":2136457619869536265,"m":"BTC-USD","S":"SELL","tT":"TRADE","T":1798206164697,"p":"49517","q":"0.00015"}],"ts":1798206214400,"seq":4,"subscription":"trades.BTC-USD"}
+{"type":"CANDLES","data":[{"o":"49511.346692500002","l":"49446.8886175","h":"49511.346692500002","c":"49474.770482499996","T":1798206180000}],"ts":1798206214500,"seq":5,"subscription":"candles.mark.BTC-USD.PT1M"}
+{"type":"FUNDING_RATES","data":{"m":"BTC-USD","f":"0.000013","T":1798206218292},"ts":1798206218300,"seq":6,"subscription":"funding-rates.BTC-USD"}

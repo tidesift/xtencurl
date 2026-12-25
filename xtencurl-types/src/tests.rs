@@ -959,12 +959,29 @@ mod wire_serde_tests {
     let dash: BuilderDashboard = serde_json::from_str(
       r#"{
         "total": [{ "builderName": "TideSift", "volume": "50000000.00", "extendedFees": "12500.00", "activeUsers": 320 }],
+        "day": [{ "builderName": "TideSift", "volume": "2500000.00", "extendedFees": "625.00", "activeUsers": 85 }],
+        "week": [{ "builderName": "TideSift", "volume": "15000000.00", "extendedFees": "3750.00", "activeUsers": 190 }],
+        "month": [{ "builderName": "TideSift", "volume": "40000000.00", "extendedFees": "10000.00", "activeUsers": 290 }],
         "daily": [{ "date": "2026-12-12", "builderName": "TideSift", "volume": "2500000.00", "extendedFees": "625.00", "activeUsers": 85 }]
       }"#,
     )
     .unwrap();
     assert_eq!(dash.total()[0].builder_name(), "TideSift");
+    assert_eq!(dash.day().len(), 1);
+    assert_eq!(dash.week().len(), 1);
+    assert_eq!(dash.month().len(), 1);
     assert_eq!(dash.daily()[0].date(), "2026-12-12");
+
+    let minimal_dash: BuilderDashboard = serde_json::from_str(
+      r#"{
+        "total": [],
+        "daily": []
+      }"#,
+    )
+    .unwrap();
+    assert!(minimal_dash.day().is_empty());
+    assert!(minimal_dash.week().is_empty());
+    assert!(minimal_dash.month().is_empty());
 
     // Counterparty (maker) fields are explicitly null when builder was taker.
     let trade: BuilderTrade = serde_json::from_str(

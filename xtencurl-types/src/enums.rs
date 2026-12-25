@@ -1565,9 +1565,9 @@ pub enum WsV2EventType {
   Trades,
   /// Funding rate update (`"FUNDING_RATES"`).
   FundingRates,
-  /// Mark price update (`"PRICES.MARK"`).
+  /// Mark price update (`"PRICES.MP"`, accepting legacy alias `"PRICES.MARK"`).
   PricesMark,
-  /// Index price update (`"PRICES.INDEX"`).
+  /// Index price update (`"PRICES.IP"`, accepting legacy alias `"PRICES.INDEX"`).
   PricesIndex,
   /// Candle batch (`"CANDLES"`).
   Candles,
@@ -1599,8 +1599,8 @@ impl WsV2EventType {
       Self::OrderbooksDelta => "ORDERBOOKS.DELTA",
       Self::Trades => "TRADES",
       Self::FundingRates => "FUNDING_RATES",
-      Self::PricesMark => "PRICES.MARK",
-      Self::PricesIndex => "PRICES.INDEX",
+      Self::PricesMark => "PRICES.MP",
+      Self::PricesIndex => "PRICES.IP",
       Self::Candles => "CANDLES",
       Self::AccountPosition => "ACCOUNT.POSITION",
       Self::AccountOrder => "ACCOUNT.ORDER",
@@ -1619,8 +1619,8 @@ impl WsV2EventType {
       "ORDERBOOKS.DELTA" => Some(Self::OrderbooksDelta),
       "TRADES" => Some(Self::Trades),
       "FUNDING_RATES" => Some(Self::FundingRates),
-      "PRICES.MARK" => Some(Self::PricesMark),
-      "PRICES.INDEX" => Some(Self::PricesIndex),
+      "PRICES.MP" | "PRICES.MARK" => Some(Self::PricesMark),
+      "PRICES.IP" | "PRICES.INDEX" => Some(Self::PricesIndex),
       "CANDLES" => Some(Self::Candles),
       "ACCOUNT.POSITION" => Some(Self::AccountPosition),
       "ACCOUNT.ORDER" => Some(Self::AccountOrder),

@@ -1,0 +1,52 @@
+{
+  "status": "OK",
+  "data": {
+    "total": [
+      {
+        "builderName": "0x0000000000000000000000000000000000000001",
+        "volume": "350893.48762",
+        "extendedFees": "75.645379",
+        "activeUsers": 6
+      },
+      {
+        "builderName": "0x0000000000000000000000000000000000000002",
+        "volume": "9.63894",
+        "extendedFees": "0.001928",
+        "activeUsers": 1
+      }
+    ],
+    "day": [
+      {
+        "builderName": "0x0000000000000000000000000000000000000001",
+        "volume": "3799.29719",
+        "extendedFees": "1.196782",
+        "activeUsers": 1
+      }
+    ],
+    "week": [
+      {
+        "builderName": "0x0000000000000000000000000000000000000001",
+        "volume": "799.9145",
+        "extendedFees": "0.251973",
+        "activeUsers": 1
+      }
+    ],
+    "month": [
+      {
+        "builderName": "0x0000000000000000000000000000000000000001",
+        "volume": "4992.08073",
+        "extendedFees": "0.449407",
+        "activeUsers": 1
+      }
+    ],
+    "daily": [
+      {
+        "date": "2026-12-22",
+        "builderName": "0x0000000000000000000000000000000000000002",
+        "volume": "8.94",
+        "extendedFees": "0.00447",
+        "activeUsers": 2
+      }
+    ]
+  }
+}

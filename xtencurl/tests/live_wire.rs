@@ -1971,7 +1971,7 @@ fn tier1_testnet_private_read_strict_serde() {
   let _ = check_http(
     &client,
     "GetTradingFees",
-    &GetTradingFees::new().with_markets(ThinVec::from_slice(&[target_market.clone()])),
+    &GetTradingFees::new().with_markets(ThinVec::from_slice(core::slice::from_ref(&target_market))),
     &mut passed,
     &mut failures,
   );
@@ -2174,7 +2174,9 @@ fn run_do_and_undo_account_and_settings(
 
   // 2. UpdateLeverage: toggle flat perp market leverage -> verify -> restore.
   let mkt_name = market.name().clone();
-  match client.execute(&GetLeverage::new().with_markets(ThinVec::from_slice(&[mkt_name.clone()]))) {
+  match client.execute(
+    &GetLeverage::new().with_markets(ThinVec::from_slice(core::slice::from_ref(&mkt_name))),
+  ) {
     Ok(resp) => {
       pace();
       let rows = resp.into_body();
@@ -2203,9 +2205,9 @@ fn run_do_and_undo_account_and_settings(
         failures.push(format!("UpdateLeverage (set): {}", format_http_error(&err)));
       } else {
         pace();
-        match client
-          .execute(&GetLeverage::new().with_markets(ThinVec::from_slice(&[mkt_name.clone()])))
-        {
+        match client.execute(
+          &GetLeverage::new().with_markets(ThinVec::from_slice(core::slice::from_ref(&mkt_name))),
+        ) {
           Ok(after) => {
             pace();
             let got = after
@@ -2236,9 +2238,9 @@ fn run_do_and_undo_account_and_settings(
           ));
         } else {
           pace();
-          match client
-            .execute(&GetLeverage::new().with_markets(ThinVec::from_slice(&[mkt_name.clone()])))
-          {
+          match client.execute(
+            &GetLeverage::new().with_markets(ThinVec::from_slice(core::slice::from_ref(&mkt_name))),
+          ) {
             Ok(restored) => {
               pace();
               let got = restored
@@ -2723,7 +2725,9 @@ fn run_pay_a_little_ioc_roundtrip(client: &UreqHttpClient) -> Result<(), String>
 
   let positions = client
     .execute(
-      &GetPositions::new().with_markets(ThinVec::from_slice(&[target_market.name().clone()])),
+      &GetPositions::new().with_markets(ThinVec::from_slice(core::slice::from_ref(
+        target_market.name(),
+      ))),
     )
     .map_err(|err| format!("GetPositions (after IOC BUY): {}", format_http_error(&err)))?
     .into_body();
@@ -2765,7 +2769,9 @@ fn run_pay_a_little_ioc_roundtrip(client: &UreqHttpClient) -> Result<(), String>
     thread::sleep(Duration::from_millis(800));
     let after = client
       .execute(
-        &GetPositions::new().with_markets(ThinVec::from_slice(&[target_market.name().clone()])),
+        &GetPositions::new().with_markets(ThinVec::from_slice(core::slice::from_ref(
+          target_market.name(),
+        ))),
       )
       .map_err(|err| format!("GetPositions (after close): {}", format_http_error(&err)))?
       .into_body();

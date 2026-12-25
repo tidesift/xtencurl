@@ -364,3 +364,11 @@ jobs:
         run: bash ci/changelog.sh selftest
       - name: ci/changelog.sh check
         run: bash ci/changelog.sh check
+
+  signer-guard:
+    name: signer-guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Self-test Testnet signer safety guards
+        run: python3 -B ci/mint_testnet_order.py --self-test

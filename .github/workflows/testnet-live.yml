@@ -2,27 +2,34 @@ name: Testnet Account Live
 
 # Dedicated authenticated Extended Testnet live wire verification lane.
 #
-# Security design:
-# - Runs ONLY on `main`, `workflow_dispatch`, or `schedule` inside the protected `testnet-live`
-#   GitHub Environment — NEVER on fork PRs.
+# WARNING — DEDICATED TEST ACCOUNT ONLY:
+# This workflow runs `MassCancelOrders` (`cancelAll: true`) at the start, during, and at the end
+# of every run. That cancels EVERY open order on the Testnet account, including any orders placed
+# by hand. Never point this workflow at an account that holds manual orders or real funds.
+#
+# Security & money-preservation design:
+# - Triggered ONLY on weekly `schedule` and manual `workflow_dispatch` (never on `push` to `main`
+#   or pull requests) inside the protected `testnet-live` GitHub Environment.
 # - Serialized via `concurrency` (`cancel-in-progress: false`) to prevent nonce/order races.
-# - Tier 1 uses `XTENCURL_TESTNET_API_KEY` to verify all authenticated private REST read endpoints,
-#   private WebSocket v1 `/account`, and zero-side-effect mutations (`MassCancelOrders`,
-#   `SetDeadMansSwitch::disable`) under `strict-serde`.
-# - Tier 2 (optional, enabled automatically when `XTENCURL_TESTNET_STARK_PRIVATE_KEY` is configured)
-#   mints a signed far-from-market Post-Only Testnet limit buy order via `ci/mint_testnet_order.py`
-#   and executes `PlaceOrder` -> `GetOrdersByExternalId` / `GetOpenOrders` ->
-#   `CancelOrderByExternalId` through `xtencurl`'s `UreqHttpClient` under `strict-serde`.
-# - If `XTENCURL_TESTNET_API_KEY` is not configured in `testnet-live`, the job skips cleanly.
+# - Runs the EXACT SAME cleanup step BEFORE and AFTER the tests (`if: always()`): cancels all
+#   open orders, disables the dead-man's switch, closes any open position via reduce-only IOC,
+#   and restores saved account description and per-market leverage settings.
+# - Tier 1 exercises all 19 authenticated private REST reads and private WS v1 `/account`
+#   strictly without mutations.
+# - Tier 2 (`do_and_undo_and_refused`) exercises all 6 do-and-undo operations (`UpdateAccountInfo`,
+#   `UpdateLeverage`, `SetDeadMansSwitch`, `CancelOrderByExternalId`, `CancelOrderById`,
+#   `MassCancelOrders` with resting far-from-price post-only `GTT` <= 10m orders) and all 4
+#   refused-on-purpose operations (`PlaceRfqOrder`, `CreateTransfer`, `CreateWithdrawal`,
+#   `CommitBridgeQuote`) with ephemeral Stark keys and 0.01 USDC refusal amounts enforced by
+#   `ci/mint_testnet_order.py`.
+# - Tier 2 (`pay_a_little`) runs ONLY when balance >= 100 USDC (otherwise emits a warning and
+#   skips): places a smallest-size IOC buy + reduce-only IOC close round-trip on the narrowest-
+#   spread active non-RFQ perp market.
+# - Post-run verification (`if: always()`) prints only before/after/spent USDC balance (never
+#   account ID, vault ID, API key, or Stark keys) and fails the job if > 1.0 USDC is gone, any
+#   position or open order remains, or account description / leverage drifted.
 
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - 'COPYRIGHT'
-      - 'LICENSE-*'
-      - '**.txt'
   workflow_dispatch:
   schedule:
     # Weekly on Sunday at 04:27 UTC alongside the public live wire check.
@@ -43,7 +50,7 @@ jobs:
     name: testnet-live
     runs-on: ubuntu-latest
     environment: testnet-live
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
@@ -56,7 +63,7 @@ jobs:
           HAS_STARK_KEY: ${{ secrets.XTENCURL_TESTNET_STARK_PRIVATE_KEY != '' }}
         run: |
           if [ "$HAS_API_KEY" != "true" ]; then
-            echo "::notice::Testnet live account checks skipped — configure secret XTENCURL_TESTNET_API_KEY in the 'testnet-live' GitHub Environment to enable Tier 1 (and optionally XTENCURL_TESTNET_STARK_PRIVATE_KEY to enable Tier 2 signed order lifecycle)."
+            echo "::notice::Testnet live account checks skipped — configure secret XTENCURL_TESTNET_API_KEY in the 'testnet-live' GitHub Environment to enable Tier 1 (and XTENCURL_TESTNET_STARK_PRIVATE_KEY to enable Tier 2)."
             echo "tier1=false" >> "$GITHUB_OUTPUT"
             echo "tier2=false" >> "$GITHUB_OUTPUT"
           else
@@ -64,7 +71,7 @@ jobs:
             if [ "$HAS_STARK_KEY" = "true" ]; then
               echo "tier2=true" >> "$GITHUB_OUTPUT"
             else
-              echo "::notice::Tier 2 signed order lifecycle skipped — configure secret XTENCURL_TESTNET_STARK_PRIVATE_KEY in 'testnet-live' to enable it."
+              echo "::notice::Tier 2 signed checks skipped — configure secret XTENCURL_TESTNET_STARK_PRIVATE_KEY in 'testnet-live' to enable them."
               echo "tier2=false" >> "$GITHUB_OUTPUT"
             fi
           fi
@@ -85,13 +92,9 @@ jobs:
         if: steps.check-env.outputs.tier1 == 'true'
         run: rustup update stable --no-self-update && rustup default stable
 
-      - name: Tier 1 — authenticated Testnet REST, private WS v1, and safe writes
+      - name: Self-test external signer safety guards
         if: steps.check-env.outputs.tier1 == 'true'
-        env:
-          RUST_BACKTRACE: '0'
-          XTENCURL_TESTNET_API_KEY: ${{ secrets.XTENCURL_TESTNET_API_KEY }}
-        run: |
-          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier1_testnet_private_read_and_safe_write_strict_serde -- --ignored --test-threads=1 --nocapture
+        run: python3 -B ci/mint_testnet_order.py --self-test
 
       - name: Install x10-python-trading-starknet external signer helper
         if: steps.check-env.outputs.tier2 == 'true'
@@ -99,20 +102,73 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/x10-venv"
           "$RUNNER_TEMP/x10-venv/bin/pip" install --quiet --no-cache-dir x10-python-trading-starknet
 
-      - name: Mint signed far-from-market Testnet Post-Only order
-        if: steps.check-env.outputs.tier2 == 'true'
+      - name: Pre-run cleanup (cancel all orders, disable DMS, close residual positions)
+        if: steps.check-env.outputs.tier1 == 'true'
         env:
           XTENCURL_TESTNET_API_KEY: ${{ secrets.XTENCURL_TESTNET_API_KEY }}
           XTENCURL_TESTNET_STARK_PRIVATE_KEY: ${{ secrets.XTENCURL_TESTNET_STARK_PRIVATE_KEY }}
-          XTENCURL_TESTNET_VAULT_ID: ${{ vars.XTENCURL_TESTNET_VAULT_ID || secrets.XTENCURL_TESTNET_VAULT_ID }}
-          XTENCURL_TESTNET_STARK_PUBLIC_KEY: ${{ vars.XTENCURL_TESTNET_STARK_PUBLIC_KEY }}
+          XTENCURL_TESTNET_VAULT_ID: ${{ secrets.XTENCURL_TESTNET_VAULT_ID }}
         run: |
-          "$RUNNER_TEMP/x10-venv/bin/python" -B ci/mint_testnet_order.py
+          if [ -x "$RUNNER_TEMP/x10-venv/bin/python" ]; then
+            "$RUNNER_TEMP/x10-venv/bin/python" -B ci/mint_testnet_order.py cleanup --state-file "$RUNNER_TEMP/pre_run_state.json"
+          else
+            python3 -B ci/mint_testnet_order.py cleanup --state-file "$RUNNER_TEMP/pre_run_state.json"
+          fi
 
-      - name: Tier 2 — live Testnet signed Post-Only order placement & cancel lifecycle
-        if: steps.check-env.outputs.tier2 == 'true'
+      - name: Snapshot pre-run balance and account settings
+        id: snapshot
+        if: steps.check-env.outputs.tier1 == 'true'
+        env:
+          XTENCURL_TESTNET_API_KEY: ${{ secrets.XTENCURL_TESTNET_API_KEY }}
+        run: |
+          python3 -B ci/mint_testnet_order.py snapshot-before --state-file "$RUNNER_TEMP/pre_run_state.json"
+
+      - name: Tier 1 — authenticated Testnet private REST reads & private WS v1
+        if: steps.check-env.outputs.tier1 == 'true'
         env:
           RUST_BACKTRACE: '0'
           XTENCURL_TESTNET_API_KEY: ${{ secrets.XTENCURL_TESTNET_API_KEY }}
         run: |
-          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier2_testnet_signed_order_lifecycle_strict_serde -- --ignored --test-threads=1 --nocapture
+          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier1_testnet_private_read_strict_serde -- --ignored --test-threads=1 --nocapture
+
+      - name: Tier 2 — do-and-undo and refused-on-purpose Testnet wire checks
+        if: steps.check-env.outputs.tier2 == 'true'
+        env:
+          RUST_BACKTRACE: '0'
+          XTENCURL_SIGNER_PYTHON: ${{ runner.temp }}/x10-venv/bin/python
+          XTENCURL_TESTNET_API_KEY: ${{ secrets.XTENCURL_TESTNET_API_KEY }}
+          XTENCURL_TESTNET_STARK_PRIVATE_KEY: ${{ secrets.XTENCURL_TESTNET_STARK_PRIVATE_KEY }}
+          XTENCURL_TESTNET_VAULT_ID: ${{ secrets.XTENCURL_TESTNET_VAULT_ID }}
+        run: |
+          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier2_testnet_do_and_undo_and_refused_strict_serde -- --ignored --test-threads=1 --nocapture
+
+      - name: Tier 2 — pay-a-little live IOC round-trip
+        if: steps.check-env.outputs.tier2 == 'true' && steps.snapshot.outputs.allow_pay == 'true'
+        env:
+          RUST_BACKTRACE: '0'
+          XTENCURL_SIGNER_PYTHON: ${{ runner.temp }}/x10-venv/bin/python
+          XTENCURL_TESTNET_API_KEY: ${{ secrets.XTENCURL_TESTNET_API_KEY }}
+          XTENCURL_TESTNET_STARK_PRIVATE_KEY: ${{ secrets.XTENCURL_TESTNET_STARK_PRIVATE_KEY }}
+          XTENCURL_TESTNET_VAULT_ID: ${{ secrets.XTENCURL_TESTNET_VAULT_ID }}
+        run: |
+          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier2_testnet_pay_a_little_strict_serde -- --ignored --test-threads=1 --nocapture
+
+      - name: Post-run cleanup (cancel all orders, disable DMS, close residual positions, restore settings)
+        if: always() && steps.check-env.outputs.tier1 == 'true'
+        env:
+          XTENCURL_TESTNET_API_KEY: ${{ secrets.XTENCURL_TESTNET_API_KEY }}
+          XTENCURL_TESTNET_STARK_PRIVATE_KEY: ${{ secrets.XTENCURL_TESTNET_STARK_PRIVATE_KEY }}
+          XTENCURL_TESTNET_VAULT_ID: ${{ secrets.XTENCURL_TESTNET_VAULT_ID }}
+        run: |
+          if [ -x "$RUNNER_TEMP/x10-venv/bin/python" ]; then
+            "$RUNNER_TEMP/x10-venv/bin/python" -B ci/mint_testnet_order.py cleanup --state-file "$RUNNER_TEMP/pre_run_state.json"
+          else
+            python3 -B ci/mint_testnet_order.py cleanup --state-file "$RUNNER_TEMP/pre_run_state.json"
+          fi
+
+      - name: Verify post-run balance (<= 1.0 USDC spent) and clean account state
+        if: always() && steps.check-env.outputs.tier1 == 'true'
+        env:
+          XTENCURL_TESTNET_API_KEY: ${{ secrets.XTENCURL_TESTNET_API_KEY }}
+        run: |
+          python3 -B ci/mint_testnet_order.py verify-after --state-file "$RUNNER_TEMP/pre_run_state.json"

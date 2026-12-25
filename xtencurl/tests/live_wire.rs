@@ -98,7 +98,10 @@ fn tier0_public_rest_strict_serde() {
   let network = live_network();
   let client = http_client(network);
 
-  let status = client.execute(&GetSystemStatus).expect("GetSystemStatus");
+  let status = client
+    .execute(&GetSystemStatus)
+    .expect("GetSystemStatus")
+    .into_body();
   assert!(
     !status.status().is_empty(),
     "system operationalStatus must be non-empty"
@@ -106,7 +109,8 @@ fn tier0_public_rest_strict_serde() {
 
   let settings = client
     .execute(&GetExchangeSettings)
-    .expect("GetExchangeSettings");
+    .expect("GetExchangeSettings")
+    .into_body();
   assert!(
     settings.starknet_contract_address().is_some()
       || settings.stark_ex_contract_address().is_some(),
@@ -115,13 +119,15 @@ fn tier0_public_rest_strict_serde() {
 
   let starknet = client
     .execute(&GetStarknetConfig)
-    .expect("GetStarknetConfig");
+    .expect("GetStarknetConfig")
+    .into_body();
   assert_eq!(starknet.name(), network.starknet_domain().name());
   assert_eq!(starknet.chain_id(), network.starknet_domain().chain_id());
 
   let all_markets = client
     .execute(&GetMarkets::new())
-    .expect("GetMarkets (all)");
+    .expect("GetMarkets (all)")
+    .into_body();
   assert!(
     !all_markets.data().is_empty(),
     "expected at least one market on {network:?}"
@@ -129,7 +135,8 @@ fn tier0_public_rest_strict_serde() {
 
   let paged_markets = client
     .execute(&GetMarkets::new().with_limit(5))
-    .expect("GetMarkets (paginated)");
+    .expect("GetMarkets (paginated)")
+    .into_body();
   assert!(!paged_markets.data().is_empty());
 
   let market = all_markets
@@ -150,7 +157,8 @@ fn tier0_public_rest_strict_serde() {
     .execute(
       &GetMarketsStats::new().with_markets(ThinVec::from_slice(core::slice::from_ref(&market))),
     )
-    .expect("GetMarketsStats");
+    .expect("GetMarketsStats")
+    .into_body();
   assert!(
     !stats_rows.is_empty(),
     "expected stats row for {}",
@@ -159,7 +167,8 @@ fn tier0_public_rest_strict_serde() {
 
   let market_stats = client
     .execute(&GetMarketStats::new(market.clone()))
-    .expect("GetMarketStats");
+    .expect("GetMarketStats")
+    .into_body();
   assert!(
     !market_stats.mark_price().is_zero(),
     "expected non-zero mark price for {}",
@@ -168,12 +177,14 @@ fn tier0_public_rest_strict_serde() {
 
   let orderbook = client
     .execute(&GetOrderBook::new(market.clone()))
-    .expect("GetOrderBook");
+    .expect("GetOrderBook")
+    .into_body();
   assert_eq!(orderbook.market(), &market);
 
   let _trades = client
     .execute(&GetPublicTrades::new(market.clone()))
-    .expect("GetPublicTrades");
+    .expect("GetPublicTrades")
+    .into_body();
 
   let _trade_candles = client
     .execute(&GetCandles::new(
@@ -182,7 +193,8 @@ fn tier0_public_rest_strict_serde() {
       CandleInterval::Pt1h,
       5,
     ))
-    .expect("GetCandles (trades)");
+    .expect("GetCandles (trades)")
+    .into_body();
 
   let mark_candles = client
     .execute(&GetCandles::new(
@@ -191,7 +203,8 @@ fn tier0_public_rest_strict_serde() {
       CandleInterval::Pt1h,
       5,
     ))
-    .expect("GetCandles (mark-prices)");
+    .expect("GetCandles (mark-prices)")
+    .into_body();
   for candle in mark_candles.iter() {
     assert!(candle.volume().is_none(), "mark-prices candles omit volume");
   }
@@ -203,7 +216,8 @@ fn tier0_public_rest_strict_serde() {
       CandleInterval::Pt1h,
       5,
     ))
-    .expect("GetCandles (index-prices)");
+    .expect("GetCandles (index-prices)")
+    .into_body();
 
   let end = now_ms();
   let start = end - 24 * 60 * 60 * 1_000;
@@ -216,7 +230,8 @@ fn tier0_public_rest_strict_serde() {
       )
       .with_limit(5),
     )
-    .expect("GetFundingHistory");
+    .expect("GetFundingHistory")
+    .into_body();
 
   let _open_interest = client
     .execute(
@@ -228,9 +243,13 @@ fn tier0_public_rest_strict_serde() {
       )
       .with_limit(5),
     )
-    .expect("GetOpenInterests");
+    .expect("GetOpenInterests")
+    .into_body();
 
-  let assets = client.execute(&GetAssets::new()).expect("GetAssets");
+  let assets = client
+    .execute(&GetAssets::new())
+    .expect("GetAssets")
+    .into_body();
   assert!(
     !assets.is_empty(),
     "expected at least one asset on {network:?}"
@@ -238,19 +257,26 @@ fn tier0_public_rest_strict_serde() {
 
   let _usd_price = client
     .execute(&GetAssetPrice::new("USD"))
-    .expect("GetAssetPrice");
+    .expect("GetAssetPrice")
+    .into_body();
 
-  let _vault_summary = client.execute(&GetVaultSummary).expect("GetVaultSummary");
+  let _vault_summary = client
+    .execute(&GetVaultSummary)
+    .expect("GetVaultSummary")
+    .into_body();
   let _vault_perf = client
     .execute(&GetVaultPerformance::new().with_interval(Utf8Bytes::copy_from_str("WEEK")))
-    .expect("GetVaultPerformance");
+    .expect("GetVaultPerformance")
+    .into_body();
 
   let _rate_curves = client
     .execute(&GetInterestRateCurves::new().with_interval(Utf8Bytes::copy_from_str("DAY")))
-    .expect("GetInterestRateCurves");
+    .expect("GetInterestRateCurves")
+    .into_body();
   let _latest_curves = client
     .execute(&GetLatestInterestRateCurves::new())
-    .expect("GetLatestInterestRateCurves");
+    .expect("GetLatestInterestRateCurves")
+    .into_body();
 
   eprintln!(
     "tier0_public_rest_strict_serde ({network:?}): OK — {} markets, {} assets, primary={}",
@@ -445,7 +471,11 @@ fn format_decode_error(err: &DecodeError) -> String {
 
 fn format_http_error<E: std::fmt::Display>(err: &HttpClientError<E>) -> String {
   match err {
-    HttpClientError::Decode(d) => format_decode_error(d),
+    HttpClientError::Decode(failed) => format!(
+      "{} (HTTP {})",
+      format_decode_error(failed.error()),
+      failed.response().status_code()
+    ),
     HttpClientError::Encode(e) => format!("encode error: {e}"),
     HttpClientError::Options(e) => format!("options error: {e}"),
     HttpClientError::EndpointConfig(e) => format!("endpoint config error: {e}"),
@@ -476,7 +506,7 @@ fn check_http<Op: HttpOperation>(
   match client.execute(op) {
     Ok(resp) => {
       *passed += 1;
-      Some(resp)
+      Some(resp.into_body())
     }
     Err(err) => {
       failures.push(format!("{name}: {}", format_http_error(&err)));
@@ -495,7 +525,7 @@ fn check_http_allow_404<Op: HttpOperation>(
 ) {
   match client.execute(op) {
     Ok(_) => *passed += 1,
-    Err(HttpClientError::Decode(DecodeError::HttpStatus(ref h))) if h.status() == 404 => {
+    Err(HttpClientError::Decode(ref failed)) if failed.response().status_code() == 404 => {
       eprintln!("{name}: HTTP 404 ({note_404})");
       *passed += 1;
     }
@@ -721,14 +751,16 @@ fn tier2_testnet_signed_order_lifecycle_strict_serde() {
   let client = http_client(Network::Testnet).with_api_key(api_key);
   let placed = client
     .execute(&PlaceOrder::new(order.clone()))
-    .expect("PlaceOrder (signed far-from-market Post-Only)");
+    .expect("PlaceOrder (signed far-from-market Post-Only)")
+    .into_body();
   assert_eq!(placed.external_id(), order.id());
 
   // Always cancel the resting test order even if an intermediate read assertion fails.
   let verify_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     let by_ext = client
       .execute(&GetOrdersByExternalId::new(placed.external_id().clone()))
-      .expect("GetOrdersByExternalId");
+      .expect("GetOrdersByExternalId")
+      .into_body();
     assert!(
       by_ext.iter().any(|o| o.id() == placed.id()),
       "expected placed order {} in GetOrdersByExternalId",
@@ -736,7 +768,8 @@ fn tier2_testnet_signed_order_lifecycle_strict_serde() {
     );
     let _open = client
       .execute(&GetOpenOrders::new())
-      .expect("GetOpenOrders after PlaceOrder");
+      .expect("GetOpenOrders after PlaceOrder")
+      .into_body();
   }));
 
   let cancel_res = client.execute(&CancelOrderByExternalId::new(placed.external_id().clone()));

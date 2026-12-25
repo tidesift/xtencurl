@@ -352,6 +352,7 @@ jobs:
       - name: cargo publish --dry-run --workspace
         run: |
           rm -rf "${CARGO_HOME:-$HOME/.cargo}"/registry/src/-* target/package
+          rm -rf target/*/.fingerprint/xtencurl* target/*/deps/*xtencurl* target/*/build/xtencurl*
           cargo publish --dry-run --workspace
 
   changelog:

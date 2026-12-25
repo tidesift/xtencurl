@@ -269,9 +269,11 @@ fn http_clients_sync_async_accessors_codecs_and_errors() {
   assert_eq!(sync_client.api_key(), Some(&key));
   let _ = sync_client.transport_mut();
 
-  let ob = sync_client
+  let ob_resp = sync_client
     .execute_with_codec(&GetOrderBook::new("BTC-USD"), &DefaultJsonCodec::default())
     .unwrap();
+  assert_eq!(ob_resp.status(), StatusCode::OK);
+  let ob = ob_resp.into_body();
   assert_eq!(ob.market().as_str(), "BTC-USD");
   let dec_err = sync_client
     .execute(&GetOrderBook::new("BTC-USD"))
@@ -283,7 +285,9 @@ fn http_clients_sync_async_accessors_codecs_and_errors() {
     MarketName::from("BTC-USD"),
     Decimal::from(5_u32),
   ));
-  assert_eq!(sync_client.execute(&lev).unwrap(), Empty);
+  let lev_resp = sync_client.execute(&lev).unwrap();
+  assert_eq!(lev_resp.status(), StatusCode::NO_CONTENT);
+  assert_eq!(lev_resp.into_body(), Empty);
   let inner_sync = sync_client.into_transport();
   assert_eq!(inner_sync.requests.lock().unwrap().len(), 3);
 
@@ -301,21 +305,21 @@ fn http_clients_sync_async_accessors_codecs_and_errors() {
   assert_eq!(async_client.api_key(), Some(&key));
   let _ = async_client.transport_mut();
 
-  let ob2 = block_on(
+  let ob2_resp = block_on(
     async_client.execute_with_codec(&GetOrderBook::new("BTC-USD"), &DefaultJsonCodec::default()),
   )
   .unwrap();
+  assert_eq!(ob2_resp.status(), StatusCode::OK);
+  let ob2 = ob2_resp.into_body();
   assert_eq!(ob2.bid().len(), 1);
   assert!(
     block_on(async_client.execute(&GetOrderBook::new("BTC-USD")))
       .unwrap_err()
       .is_transport()
   );
-  assert!(
-    block_on(async_client.execute(&GetOrderBook::new("BTC-USD")))
-      .unwrap_err()
-      .is_decode()
-  );
+  let async_dec_err = block_on(async_client.execute(&GetOrderBook::new("BTC-USD"))).unwrap_err();
+  assert!(async_dec_err.is_decode());
+  assert!(async_dec_err.to_string().contains("HTTP 500"));
   let inner_async = async_client.into_transport();
   assert_eq!(inner_async.requests.lock().unwrap().len(), 3);
 

@@ -23,6 +23,7 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ### Changed
 
+- **Breaking:** Preserve HTTP status, version, and headers across `xtencurl::http`: `SyncHttpClient::execute`, `SyncHttpClient::execute_with_codec`, `AsyncHttpClient::execute`, and `AsyncHttpClient::execute_with_codec` now return `http::Response<Op::Response>` (`.into_body()` extracts the decoded payload), `HttpClientError::Decode` now holds `FailedResponse<DecodeError>` instead of a bare `DecodeError`, and `FailedResponse` is re-exported from `xtencurl::http` and `xtencurl`. Decoding now routes exclusively through `RawHttpResponse::decode_with`; `send_encoded()` is unchanged.
 - Adopt `tidecurl-utils` (`0.0.1`) across `xtencurl-proto` for strict RFC 3986 `ValidatedEndpoint` / `EndpointUrlError` URL validation, `HttpMethod`, `EncodedBody`, `HttpStatusError`, `JsonError`, `JsonCodec` / `SerdeJson`, RFC 3986 query/path encoding, HTTP status/whitespace helpers, and `utf8_from_string`, dropping the direct `serde_json` dependency from `xtencurl-proto`.
 
 ### Fixed

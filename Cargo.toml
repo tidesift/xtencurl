@@ -35,3 +35,7 @@ incremental = false
 debug-assertions = false
 overflow-checks = false
 rpath = false
+
+[patch.crates-io]
+tidecurl-transport = { git = "https://github.com/tidesift/tidecurl", rev = "dcaf55356dd0d9227e9d60421db5058ae177efae" }
+tidecurl-utils = { git = "https://github.com/tidesift/tidecurl", rev = "dcaf55356dd0d9227e9d60421db5058ae177efae" }

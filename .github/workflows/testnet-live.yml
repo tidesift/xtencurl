@@ -92,6 +92,12 @@ jobs:
         if: steps.check-env.outputs.tier1 == 'true'
         run: rustup update stable --no-self-update && rustup default stable
 
+      - name: Set up Python 3.12 for external signer helper
+        if: steps.check-env.outputs.tier1 == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Self-test external signer safety guards
         if: steps.check-env.outputs.tier1 == 'true'
         run: python3 -B ci/mint_testnet_order.py --self-test

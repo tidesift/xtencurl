@@ -13,16 +13,20 @@
 //!   (`tungstenite` + `tokio-tungstenite`), and WebSocket v2 RPC (`tungstenite` +
 //!   `tokio-tungstenite`) checks. Select network via `XTENCURL_LIVE_ENV=mainnet` or
 //!   `XTENCURL_LIVE_ENV=testnet` (default: `testnet`).
-//! - **Tier 1** (`tier1_*`): Authenticated Testnet private REST reads, private WS v1 `/account`,
-//!   and zero-side-effect mutations (`MassCancelOrders`, `SetDeadMansSwitch::disable`) using
-//!   `XTENCURL_TESTNET_API_KEY`.
-//! - **Tier 2** (`tier2_*`): Optional end-to-end signed far-from-market Post-Only `PlaceOrder` ->
-//!   `GetOrdersByExternalId` / `GetOpenOrders` -> `CancelOrderByExternalId` lifecycle using a
-//!   short-lived signed payload in `XTENCURL_TESTNET_SIGNED_ORDER_JSON`.
+//! - **Tier 1** (`tier1_*`): Strictly read-only authenticated Testnet private REST reads (all 19
+//!   private read operations) and private WS v1 `/account` using `XTENCURL_TESTNET_API_KEY`.
+//! - **Tier 2** (`tier2_*`): Authenticated Testnet do-and-undo (`UpdateAccountInfo`,
+//!   `UpdateLeverage`, `SetDeadMansSwitch`, resting far-from-price post-only `GTT` <= 10m orders
+//!   cancelled via `CancelOrderByExternalId`, `CancelOrderById`, and `MassCancelOrders`), refused-
+//!   on-purpose (`PlaceRfqOrder`, `CreateTransfer`, `CreateWithdrawal`, `CommitBridgeQuote` with
+//!   ephemeral Stark keys and `0.01` USDC refusal amounts), and balance-gated (`>= 100 USDC`)
+//!   pay-a-little smallest-size IOC open + reduce-only IOC close round-trip (`PlaceOrder`).
 
 use std::{
   collections::BTreeSet,
-  env, thread,
+  env,
+  process::Command,
+  thread,
   time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -37,27 +41,37 @@ use xtencurl::{
     http::{
       account::{
         GetAccountInfo, GetAccountTrades, GetAccounts, GetAssetOperations, GetBalance, GetLeverage,
-        GetOpenOrders, GetOrdersByExternalId, GetOrdersHistory, GetPositions, GetPositionsHistory,
-        GetRebatesStats, GetSpotBalances, GetTradingFees, GetUserFundingHistory,
+        GetOpenOrders, GetOrderById, GetOrdersByExternalId, GetOrdersHistory, GetPositions,
+        GetPositionsHistory, GetRebatesStats, GetSpotBalances, GetTradingFees,
+        GetUserFundingHistory, UpdateAccountInfo, UpdateLeverage,
       },
-      builder::GetBuilderDashboard,
+      builder::{GetBuilderDashboard, GetBuilderTrades},
       info::{
         GetAssetPrice, GetAssets, GetCandles, GetExchangeSettings, GetFundingHistory,
         GetInterestRateCurves, GetLatestInterestRateCurves, GetMarketStats, GetMarkets,
         GetMarketsStats, GetOpenInterests, GetOrderBook, GetPublicTrades, GetStarknetConfig,
         GetSystemStatus, GetVaultPerformance, GetVaultSummary,
       },
-      order::{CancelOrderByExternalId, MassCancelOrders, PlaceOrder, SetDeadMansSwitch},
+      order::{
+        CancelOrderByExternalId, CancelOrderById, MassCancelOrders, PlaceOrder, PlaceRfqOrder,
+        SetDeadMansSwitch,
+      },
+      transfer::{
+        CommitBridgeQuote, CreateTransfer, CreateWithdrawal, GetBridgeConfig, GetBridgeQuote,
+      },
     },
     ws::{L2BookState, WsV1AccountEvent, WsV1Event, WsV2Event, WsV2PushMessage},
   },
   transport::{HttpClientOptions, WsConnectOptions},
   types::{
-    CandleInterval, CandleType, EnvelopeError, MarketName, OpenInterestInterval, ThinVec,
-    TimestampMs, Utf8Bytes, WsV2BookDepth, WsV2CandleType, WsV2PriceType,
+    CandleInterval, CandleType, Decimal, EnvelopeError, ErrorCode, MarketName,
+    OpenInterestInterval, OrderId, OrderStatus, PositionSide, ThinVec, TimeInForce, TimestampMs,
+    Utf8Bytes, WsV2BookDepth, WsV2CandleType, WsV2PriceType,
     rest::{
-      info::{Candle, PublicTrade},
+      account::{LeverageSetting, UpdateAccountInfoRequest},
+      info::{Candle, Market, PublicTrade},
       order::{MassCancelRequest, NewOrderRequest},
+      transfer::{TransferRequest, WithdrawalRequest},
     },
     ws::{
       v1::{WsOrderBookData, WsPriceData, WsV1CandlesStream, WsV1OrderbooksStream, WsV1Stream},
@@ -1610,7 +1624,9 @@ fn check_http<Op: HttpOperation>(
   passed: &mut usize,
   failures: &mut Vec<String>,
 ) -> Option<Op::Response> {
-  match client.execute(op) {
+  let res = client.execute(op);
+  pace();
+  match res {
     Ok(resp) => {
       *passed += 1;
       Some(resp.into_body())
@@ -1629,25 +1645,208 @@ fn check_http_allow_404<Op: HttpOperation>(
   op: &Op,
   passed: &mut usize,
   failures: &mut Vec<String>,
-) {
-  match client.execute(op) {
-    Ok(_) => *passed += 1,
+) -> Option<Op::Response> {
+  let res = client.execute(op);
+  pace();
+  match res {
+    Ok(resp) => {
+      *passed += 1;
+      Some(resp.into_body())
+    }
     Err(HttpClientError::Decode(ref failed)) if failed.response().status_code() == 404 => {
       eprintln!("{name}: HTTP 404 ({note_404})");
       *passed += 1;
+      None
     }
-    Err(err) => failures.push(format!("{name}: {}", format_http_error(&err))),
+    Err(err) => {
+      failures.push(format!("{name}: {}", format_http_error(&err)));
+      None
+    }
+  }
+}
+
+fn check_http_allow_statuses_or_codes<Op: HttpOperation>(
+  client: &UreqHttpClient,
+  name: &str,
+  allowed_statuses: &[u16],
+  allowed_codes: &[ErrorCode],
+  op: &Op,
+  passed: &mut usize,
+  failures: &mut Vec<String>,
+) -> Option<Op::Response> {
+  let res = client.execute(op);
+  pace();
+  match res {
+    Ok(resp) => {
+      *passed += 1;
+      Some(resp.into_body())
+    }
+    Err(HttpClientError::Decode(ref failed)) => {
+      let status = failed.response().status_code();
+      if let DecodeError::Envelope(EnvelopeError::Api(api)) = failed.error()
+        && allowed_codes.contains(&api.code())
+      {
+        eprintln!(
+          "{name}: expected API refusal code={} (HTTP {status})",
+          api.code()
+        );
+        *passed += 1;
+        return None;
+      }
+      if allowed_statuses.contains(&status) {
+        eprintln!(
+          "{name}: allowed HTTP {status} ({})",
+          format_decode_error(failed.error())
+        );
+        *passed += 1;
+        return None;
+      }
+      failures.push(format!(
+        "{name}: {} (HTTP {status})",
+        format_decode_error(failed.error())
+      ));
+      None
+    }
+    Err(err) => {
+      failures.push(format!("{name}: {}", format_http_error(&err)));
+      None
+    }
+  }
+}
+
+fn signer_python() -> String {
+  env::var("XTENCURL_SIGNER_PYTHON").unwrap_or_else(|_| String::from("python3"))
+}
+
+fn signer_script_path() -> std::path::PathBuf {
+  std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    .parent()
+    .expect("workspace root")
+    .join("ci")
+    .join("mint_testnet_order.py")
+}
+
+fn invoke_signer(op: &str, params: &serde_json::Value, ephemeral: bool) -> Result<String, String> {
+  let mut cmd = Command::new(signer_python());
+  cmd
+    .arg("-B")
+    .arg(signer_script_path())
+    .arg("sign")
+    .arg("--op")
+    .arg(op)
+    .arg("--params-json")
+    .arg(params.to_string());
+  if ephemeral {
+    cmd.arg("--ephemeral");
+  }
+  let output = cmd
+    .output()
+    .map_err(|err| format!("spawn signer for `{op}` failed: {err}"))?;
+  if !output.status.success() {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    return Err(format!(
+      "signer `{op}` exited with {}: {}",
+      output.status,
+      stderr.trim()
+    ));
+  }
+  let stdout = String::from_utf8(output.stdout)
+    .map_err(|err| format!("signer `{op}` emitted non-UTF-8 stdout: {err}"))?;
+  let trimmed = stdout.trim();
+  if trimmed.is_empty() {
+    return Err(format!("signer `{op}` returned empty payload"));
+  }
+  Ok(trimmed.to_owned())
+}
+
+fn wait_for_order_not_open(client: &UreqHttpClient, order_id: OrderId) -> Result<(), String> {
+  let deadline = Instant::now() + Duration::from_secs(8);
+  while Instant::now() < deadline {
+    let open = client
+      .execute(&GetOpenOrders::new())
+      .map_err(|err| format!("GetOpenOrders poll failed: {}", format_http_error(&err)))?
+      .into_body();
+    pace();
+    if !open.iter().any(|o| o.id() == order_id) {
+      return Ok(());
+    }
+    thread::sleep(Duration::from_millis(300));
+  }
+  Err(format!("order {order_id} remained open after cancellation"))
+}
+
+fn pick_non_rfq_active_perp(markets: &[Market]) -> Option<&Market> {
+  markets
+    .iter()
+    .find(|m| {
+      m.name().as_str() == "BTC-USD"
+        && m.active()
+        && m.is_perpetual()
+        && !m.is_rfq()
+        && m.market_stats().mark_price().is_positive()
+    })
+    .or_else(|| {
+      markets.iter().find(|m| {
+        m.active() && m.is_perpetual() && !m.is_rfq() && m.market_stats().mark_price().is_positive()
+      })
+    })
+}
+
+fn expect_refused_op<Op: HttpOperation>(
+  client: &UreqHttpClient,
+  label: &str,
+  op: &Op,
+  expected_codes: &[ErrorCode],
+  failures: &mut Vec<String>,
+) {
+  let res = client.execute(op);
+  pace();
+  match res {
+    Ok(_) => {
+      failures.push(format!(
+        "{label}: UNEXPECTED SUCCESS — server accepted an operation that must be refused"
+      ));
+    }
+    Err(HttpClientError::Decode(failed)) => {
+      let status = failed.response().status_code();
+      match failed.error() {
+        DecodeError::Envelope(EnvelopeError::Api(api)) => {
+          eprintln!("REFUSED {label}: code={} (HTTP {status})", api.code());
+          if !expected_codes.contains(&api.code()) {
+            failures.push(format!(
+              "{label}: unexpected refusal code {} (HTTP {status}, expected one of {expected_codes:?})",
+              api.code()
+            ));
+          }
+        }
+        other => {
+          let body_preview: String = String::from_utf8_lossy(failed.response().body())
+            .chars()
+            .take(180)
+            .collect();
+          failures.push(format!(
+            "{label}: non-API-envelope error (HTTP {status}): {} (body={body_preview:?})",
+            format_decode_error(other)
+          ));
+        }
+      }
+    }
+    Err(err) => {
+      failures.push(format!("{label}: {}", format_http_error(&err)));
+    }
   }
 }
 
 #[test]
-#[ignore = "hits live Extended Testnet authenticated endpoints using XTENCURL_TESTNET_API_KEY"]
-fn tier1_testnet_private_read_and_safe_write_strict_serde() {
+#[ignore = "hits live Extended Testnet strictly read-only authenticated endpoints"]
+fn tier1_testnet_private_read_strict_serde() {
   let api_key = testnet_api_key();
   let client = http_client(Network::Testnet).with_api_key(api_key.clone());
 
   let mut passed = 0usize;
   let mut failures: Vec<String> = Vec::new();
+
+  let target_market = pick_active_perp_market(&client);
 
   let account = check_http(
     &client,
@@ -1673,7 +1872,7 @@ fn tier1_testnet_private_read_and_safe_write_strict_serde() {
 
   // Extended returns HTTP 404 on `/user/balance` and `/user/spot/balances` when an account has
   // zero collateral and no spot balances.
-  check_http_allow_404(
+  let _ = check_http_allow_404(
     &client,
     "GetBalance",
     "zero-balance/unfunded testnet account",
@@ -1681,7 +1880,7 @@ fn tier1_testnet_private_read_and_safe_write_strict_serde() {
     &mut passed,
     &mut failures,
   );
-  check_http_allow_404(
+  let _ = check_http_allow_404(
     &client,
     "GetSpotBalances",
     "no collateral or spot balances on testnet account",
@@ -1711,13 +1910,50 @@ fn tier1_testnet_private_read_and_safe_write_strict_serde() {
     &mut passed,
     &mut failures,
   );
-  let _ = check_http(
+  let orders_history = check_http(
     &client,
     "GetOrdersHistory",
     &GetOrdersHistory::new().with_limit(10),
     &mut passed,
     &mut failures,
   );
+
+  if let Some(first_order) = orders_history.as_ref().and_then(|page| page.data().first()) {
+    let _ = check_http(
+      &client,
+      "GetOrderById",
+      &GetOrderById::new(first_order.id()),
+      &mut passed,
+      &mut failures,
+    );
+    let _ = check_http(
+      &client,
+      "GetOrdersByExternalId",
+      &GetOrdersByExternalId::new(first_order.external_id().clone()),
+      &mut passed,
+      &mut failures,
+    );
+  } else {
+    let _ = check_http_allow_statuses_or_codes(
+      &client,
+      "GetOrderById (empty history probe)",
+      &[404],
+      &[ErrorCode::ORDER_NOT_FOUND, ErrorCode::NOT_FOUND],
+      &GetOrderById::new(OrderId::new(999_999_999_999)),
+      &mut passed,
+      &mut failures,
+    );
+    let _ = check_http_allow_statuses_or_codes(
+      &client,
+      "GetOrdersByExternalId (empty history probe)",
+      &[404],
+      &[ErrorCode::ORDER_NOT_FOUND, ErrorCode::NOT_FOUND],
+      &GetOrdersByExternalId::new("xtencurl-ci-nonexistent-probe"),
+      &mut passed,
+      &mut failures,
+    );
+  }
+
   let _ = check_http(
     &client,
     "GetAccountTrades",
@@ -1735,14 +1971,14 @@ fn tier1_testnet_private_read_and_safe_write_strict_serde() {
   let _ = check_http(
     &client,
     "GetTradingFees",
-    &GetTradingFees::new().with_markets(ThinVec::from_slice(&[MarketName::from("BTC-USD")])),
+    &GetTradingFees::new().with_markets(ThinVec::from_slice(core::slice::from_ref(&target_market))),
     &mut passed,
     &mut failures,
   );
   let _ = check_http(
     &client,
     "GetLeverage",
-    &GetLeverage::new().with_markets(ThinVec::from_slice(&[MarketName::from("BTC-USD")])),
+    &GetLeverage::new().with_markets(ThinVec::from_slice(&[target_market])),
     &mut passed,
     &mut failures,
   );
@@ -1754,7 +1990,7 @@ fn tier1_testnet_private_read_and_safe_write_strict_serde() {
     &mut failures,
   );
 
-  check_http_allow_404(
+  let _ = check_http_allow_404(
     &client,
     "GetRebatesStats",
     "no rebates data on testnet account",
@@ -1763,18 +1999,43 @@ fn tier1_testnet_private_read_and_safe_write_strict_serde() {
     &mut failures,
   );
 
-  // Zero-side-effect authenticated writes (X-Api-Key only, no Stark signature required).
-  let _ = check_http(
+  let _ = check_http_allow_statuses_or_codes(
     &client,
-    "MassCancelOrders (cancelAll)",
-    &MassCancelOrders::new(MassCancelRequest::new().with_cancel_all(true)),
+    "GetBuilderTrades",
+    &[403, 404],
+    &[ErrorCode::FORBIDDEN, ErrorCode::NOT_FOUND],
+    &GetBuilderTrades::new().with_limit(5),
     &mut passed,
     &mut failures,
   );
-  let _ = check_http(
+
+  let bridge_cfg = check_http_allow_statuses_or_codes(
     &client,
-    "SetDeadMansSwitch::disable",
-    &SetDeadMansSwitch::disable(),
+    "GetBridgeConfig",
+    &[404],
+    &[ErrorCode::BRIDGE_DISABLED, ErrorCode::NOT_FOUND],
+    &GetBridgeConfig,
+    &mut passed,
+    &mut failures,
+  );
+  let chain_out = bridge_cfg
+    .as_ref()
+    .and_then(|cfg| cfg.chains().first())
+    .map_or_else(
+      || Utf8Bytes::copy_from_str("ARB"),
+      |c| Utf8Bytes::copy_from_str(c.chain()),
+    );
+  let _ = check_http_allow_statuses_or_codes(
+    &client,
+    "GetBridgeQuote",
+    &[400, 404],
+    &[
+      ErrorCode::BRIDGE_DISABLED,
+      ErrorCode::CHAIN_NOT_SUPPORTED,
+      ErrorCode::INVALID_PARAMETER,
+      ErrorCode::NOT_FOUND,
+    ],
+    &GetBridgeQuote::new("STRK", chain_out, Decimal::TEN),
     &mut passed,
     &mut failures,
   );
@@ -1830,69 +2091,733 @@ fn tier1_testnet_private_read_and_safe_write_strict_serde() {
 
   assert!(
     failures.is_empty(),
-    "tier1_testnet_private_read_and_safe_write_strict_serde: {} check(s) failed ({passed} passed, ws_v1_frames={decoded_frames}):\n- {}",
+    "tier1_testnet_private_read_strict_serde: {} check(s) failed ({passed} passed, ws_v1_frames={decoded_frames}):\n- {}",
     failures.len(),
     failures.join("\n- ")
   );
 
   let account_count = accounts.as_ref().map_or(0, ThinVec::len);
   eprintln!(
-    "tier1_testnet_private_read_and_safe_write_strict_serde: OK (checks_passed={passed}, accounts={account_count}, ws_v1_frames={decoded_frames})"
+    "tier1_testnet_private_read_strict_serde: OK (checks_passed={passed}, accounts={account_count}, ws_v1_frames={decoded_frames})"
   );
 }
 
-#[test]
-#[ignore = "places and immediately cancels a signed far-from-market Testnet Post-Only order"]
-fn tier2_testnet_signed_order_lifecycle_strict_serde() {
-  let api_key = testnet_api_key();
-  let order_json = env::var("XTENCURL_TESTNET_SIGNED_ORDER_JSON")
-    .expect("XTENCURL_TESTNET_SIGNED_ORDER_JSON must be set by ci/mint_testnet_order.py");
-  let order: NewOrderRequest = DefaultJsonCodec::default()
-    .decode_slice(order_json.as_bytes())
-    .expect("decode signed NewOrderRequest under strict-serde");
-  assert!(
-    order.post_only(),
-    "Tier 2 live test order must always be post-only"
-  );
+fn run_do_and_undo_account_and_settings(
+  client: &UreqHttpClient,
+  market: &Market,
+  failures: &mut Vec<String>,
+) {
+  // 1. UpdateAccountInfo: snapshot -> write temporary description -> verify -> restore.
+  match client.execute(&GetAccountInfo) {
+    Ok(resp) => {
+      pace();
+      let orig_desc = Utf8Bytes::copy_from_str(resp.into_body().description());
+      let temp_desc = if orig_desc.as_str() == "xtencurl-ci-probe" {
+        Utf8Bytes::copy_from_str("xtencurl-ci-probe-alt")
+      } else {
+        Utf8Bytes::copy_from_str("xtencurl-ci-probe")
+      };
+      if let Err(err) = client.execute(&UpdateAccountInfo::new(
+        UpdateAccountInfoRequest::new().with_description(temp_desc.clone()),
+      )) {
+        failures.push(format!(
+          "UpdateAccountInfo (set): {}",
+          format_http_error(&err)
+        ));
+      } else {
+        pace();
+        match client.execute(&GetAccountInfo) {
+          Ok(check) => {
+            pace();
+            if check.into_body().description() != temp_desc.as_str() {
+              failures.push(String::from(
+                "UpdateAccountInfo: description did not reflect updated value",
+              ));
+            }
+          }
+          Err(err) => failures.push(format!(
+            "GetAccountInfo (after update): {}",
+            format_http_error(&err)
+          )),
+        }
+        if let Err(err) = client.execute(&UpdateAccountInfo::new(
+          UpdateAccountInfoRequest::new().with_description(orig_desc.clone()),
+        )) {
+          failures.push(format!(
+            "UpdateAccountInfo (restore): {}",
+            format_http_error(&err)
+          ));
+        } else {
+          pace();
+          match client.execute(&GetAccountInfo) {
+            Ok(restored) => {
+              pace();
+              if restored.into_body().description() != orig_desc.as_str() {
+                failures.push(String::from(
+                  "UpdateAccountInfo: description did not restore to original value",
+                ));
+              }
+            }
+            Err(err) => failures.push(format!(
+              "GetAccountInfo (after restore): {}",
+              format_http_error(&err)
+            )),
+          }
+        }
+      }
+    }
+    Err(err) => failures.push(format!(
+      "GetAccountInfo (before update): {}",
+      format_http_error(&err)
+    )),
+  }
 
-  let client = http_client(Network::Testnet).with_api_key(api_key);
-  let placed = client
-    .execute(&PlaceOrder::new(order.clone()))
-    .expect("PlaceOrder (signed far-from-market Post-Only)")
-    .into_body();
-  assert_eq!(placed.external_id(), order.id());
+  // 2. UpdateLeverage: toggle flat perp market leverage -> verify -> restore.
+  let mkt_name = market.name().clone();
+  match client.execute(
+    &GetLeverage::new().with_markets(ThinVec::from_slice(core::slice::from_ref(&mkt_name))),
+  ) {
+    Ok(resp) => {
+      pace();
+      let rows = resp.into_body();
+      let orig_lev = rows
+        .iter()
+        .find(|r| r.market() == &mkt_name)
+        .map_or(Decimal::from(5u32), |r| r.leverage());
+      let max_lev = market.trading_config().max_leverage();
+      let candidate = if orig_lev == Decimal::from(5u32) {
+        Decimal::from(4u32)
+      } else {
+        Decimal::from(5u32)
+      };
+      let alt_lev = if candidate <= max_lev {
+        candidate
+      } else if orig_lev == Decimal::ONE {
+        Decimal::from(2u32)
+      } else {
+        Decimal::ONE
+      };
 
-  // Always cancel the resting test order even if an intermediate read assertion fails.
-  let verify_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    let by_ext = client
-      .execute(&GetOrdersByExternalId::new(placed.external_id().clone()))
-      .expect("GetOrdersByExternalId")
-      .into_body();
-    assert!(
-      by_ext.iter().any(|o| o.id() == placed.id()),
-      "expected placed order {} in GetOrdersByExternalId",
-      placed.id()
-    );
-    let _open = client
-      .execute(&GetOpenOrders::new())
-      .expect("GetOpenOrders after PlaceOrder")
-      .into_body();
-  }));
+      if let Err(err) = client.execute(&UpdateLeverage::new(LeverageSetting::new(
+        mkt_name.clone(),
+        alt_lev,
+      ))) {
+        failures.push(format!("UpdateLeverage (set): {}", format_http_error(&err)));
+      } else {
+        pace();
+        match client.execute(
+          &GetLeverage::new().with_markets(ThinVec::from_slice(core::slice::from_ref(&mkt_name))),
+        ) {
+          Ok(after) => {
+            pace();
+            let got = after
+              .into_body()
+              .iter()
+              .find(|r| r.market() == &mkt_name)
+              .map(|r| r.leverage());
+            if got != Some(alt_lev) {
+              failures.push(format!(
+                "UpdateLeverage: expected leverage {alt_lev} on {}, got {got:?}",
+                mkt_name.as_str()
+              ));
+            }
+          }
+          Err(err) => failures.push(format!(
+            "GetLeverage (after update): {}",
+            format_http_error(&err)
+          )),
+        }
 
-  let cancel_res = client.execute(&CancelOrderByExternalId::new(placed.external_id().clone()));
-  if cancel_res.is_err() {
-    let _ = client.execute(&MassCancelOrders::new(
-      MassCancelRequest::new().with_cancel_all(true),
+        if let Err(err) = client.execute(&UpdateLeverage::new(LeverageSetting::new(
+          mkt_name.clone(),
+          orig_lev,
+        ))) {
+          failures.push(format!(
+            "UpdateLeverage (restore): {}",
+            format_http_error(&err)
+          ));
+        } else {
+          pace();
+          match client.execute(
+            &GetLeverage::new().with_markets(ThinVec::from_slice(core::slice::from_ref(&mkt_name))),
+          ) {
+            Ok(restored) => {
+              pace();
+              let got = restored
+                .into_body()
+                .iter()
+                .find(|r| r.market() == &mkt_name)
+                .map(|r| r.leverage());
+              if got != Some(orig_lev) {
+                failures.push(format!(
+                  "UpdateLeverage: expected restored leverage {orig_lev} on {}, got {got:?}",
+                  mkt_name.as_str()
+                ));
+              }
+            }
+            Err(err) => failures.push(format!(
+              "GetLeverage (after restore): {}",
+              format_http_error(&err)
+            )),
+          }
+        }
+      }
+    }
+    Err(err) => failures.push(format!(
+      "GetLeverage (before update): {}",
+      format_http_error(&err)
+    )),
+  }
+
+  // 3. SetDeadMansSwitch: enable 600s countdown -> immediately disable (countdownTime=0).
+  if let Err(err) = client.execute(&SetDeadMansSwitch::new(600)) {
+    failures.push(format!(
+      "SetDeadMansSwitch (enable 600s): {}",
+      format_http_error(&err)
     ));
   }
-  cancel_res.expect("CancelOrderByExternalId");
+  pace();
+  if let Err(err) = client.execute(&SetDeadMansSwitch::disable()) {
+    failures.push(format!(
+      "SetDeadMansSwitch (disable): {}",
+      format_http_error(&err)
+    ));
+  }
+  pace();
+}
 
-  if let Err(payload) = verify_result {
-    std::panic::resume_unwind(payload);
+fn mint_and_place_resting_order(
+  client: &UreqHttpClient,
+  market_name: &MarketName,
+) -> Result<(OrderId, xtencurl::types::ExternalOrderId), String> {
+  let payload = invoke_signer(
+    "resting_order",
+    &serde_json::json!({
+      "market": market_name.as_str(),
+      "side": "BUY",
+      "post_only": true,
+      "time_in_force": "GTT",
+      "expire_secs": 600
+    }),
+    false,
+  )?;
+  let order: NewOrderRequest = DefaultJsonCodec::default()
+    .decode_slice(payload.as_bytes())
+    .map_err(|err| format!("decode resting NewOrderRequest: {err}"))?;
+  if !order.post_only() || order.time_in_force() != TimeInForce::Gtt {
+    return Err(String::from(
+      "resting order must be post_only=true and time_in_force=GTT",
+    ));
+  }
+  let placed = client
+    .execute(&PlaceOrder::new(order.clone()))
+    .map_err(|err| format!("PlaceOrder (resting): {}", format_http_error(&err)))?
+    .into_body();
+  pace();
+  if placed.external_id() != order.id() {
+    return Err(String::from(
+      "PlaceOrder response external_id did not match request id",
+    ));
+  }
+  Ok((placed.id(), placed.external_id().clone()))
+}
+
+fn run_do_and_undo_orders(
+  client: &UreqHttpClient,
+  market_name: &MarketName,
+  failures: &mut Vec<String>,
+) {
+  // 1. Place resting Post-Only #1 -> GetOrdersByExternalId + GetOpenOrders -> CancelOrderByExternalId.
+  match mint_and_place_resting_order(client, market_name) {
+    Ok((id1, ext1)) => {
+      match client.execute(&GetOrdersByExternalId::new(ext1.clone())) {
+        Ok(resp) => {
+          pace();
+          if !resp.into_body().iter().any(|o| o.id() == id1) {
+            failures.push(format!(
+              "GetOrdersByExternalId: placed order {id1} not found"
+            ));
+          }
+        }
+        Err(err) => failures.push(format!(
+          "GetOrdersByExternalId: {}",
+          format_http_error(&err)
+        )),
+      }
+      if let Err(err) = client.execute(&CancelOrderByExternalId::new(ext1)) {
+        failures.push(format!(
+          "CancelOrderByExternalId: {}",
+          format_http_error(&err)
+        ));
+        let _ = client.execute(&MassCancelOrders::new(
+          MassCancelRequest::new().with_cancel_all(true),
+        ));
+      } else {
+        pace();
+        if let Err(err) = wait_for_order_not_open(client, id1) {
+          failures.push(format!("CancelOrderByExternalId verify: {err}"));
+        }
+      }
+    }
+    Err(err) => failures.push(format!("resting order #1 (CancelOrderByExternalId): {err}")),
   }
 
-  eprintln!(
-    "tier2_testnet_signed_order_lifecycle_strict_serde: OK (placed & cancelled order_id={})",
-    placed.id()
+  // 2. Place resting Post-Only #2 -> GetOrderById -> CancelOrderById.
+  match mint_and_place_resting_order(client, market_name) {
+    Ok((id2, ext2)) => {
+      match client.execute(&GetOrderById::new(id2)) {
+        Ok(resp) => {
+          pace();
+          if resp.into_body().external_id() != &ext2 {
+            failures.push(format!(
+              "GetOrderById: external_id mismatch for order {id2}"
+            ));
+          }
+        }
+        Err(err) => failures.push(format!("GetOrderById: {}", format_http_error(&err))),
+      }
+      if let Err(err) = client.execute(&CancelOrderById::new(id2)) {
+        failures.push(format!("CancelOrderById: {}", format_http_error(&err)));
+        let _ = client.execute(&MassCancelOrders::new(
+          MassCancelRequest::new().with_cancel_all(true),
+        ));
+      } else {
+        pace();
+        if let Err(err) = wait_for_order_not_open(client, id2) {
+          failures.push(format!("CancelOrderById verify: {err}"));
+        }
+      }
+    }
+    Err(err) => failures.push(format!("resting order #2 (CancelOrderById): {err}")),
+  }
+
+  // 3. Place resting Post-Only #3 -> MassCancelOrders (by external_order_ids) -> verify empty.
+  match mint_and_place_resting_order(client, market_name) {
+    Ok((id3, ext3)) => {
+      let mass_req = MassCancelRequest::new().with_external_order_ids(ThinVec::from_slice(&[ext3]));
+      if let Err(err) = client.execute(&MassCancelOrders::new(mass_req)) {
+        failures.push(format!("MassCancelOrders: {}", format_http_error(&err)));
+        let _ = client.execute(&MassCancelOrders::new(
+          MassCancelRequest::new().with_cancel_all(true),
+        ));
+      } else {
+        pace();
+        if let Err(err) = wait_for_order_not_open(client, id3) {
+          failures.push(format!("MassCancelOrders verify: {err}"));
+        }
+      }
+    }
+    Err(err) => failures.push(format!("resting order #3 (MassCancelOrders): {err}")),
+  }
+}
+
+fn run_refused_ops(
+  client: &UreqHttpClient,
+  non_rfq_market: &MarketName,
+  failures: &mut Vec<String>,
+) {
+  // 1. PlaceRfqOrder on a non-RFQ market with an ephemeral Stark key.
+  match invoke_signer(
+    "rfq_order",
+    &serde_json::json!({
+      "market": non_rfq_market.as_str(),
+      "post_only": true,
+      "time_in_force": "GTT",
+      "expire_secs": 300
+    }),
+    true,
+  ) {
+    Ok(payload) => {
+      match DefaultJsonCodec::default().decode_slice::<NewOrderRequest>(payload.as_bytes()) {
+        Ok(order) => {
+          expect_refused_op(
+            client,
+            "PlaceRfqOrder (non-RFQ market, ephemeral key)",
+            &PlaceRfqOrder::new(order),
+            &[
+              ErrorCode::ACTION_NOT_ALLOWED,
+              ErrorCode::INVALID_STARKEX_SIGNATURE,
+              ErrorCode::INVALID_STARKEX_PUBLIC_KEY,
+              ErrorCode::RFQ_ORDER_INVALID,
+            ],
+            failures,
+          );
+        }
+        Err(err) => failures.push(format!("PlaceRfqOrder decode signed payload: {err}")),
+      }
+    }
+    Err(err) => failures.push(format!("PlaceRfqOrder signer: {err}")),
+  }
+  let _ = client.execute(&GetOpenOrders::new());
+  pace();
+
+  // 2. CreateTransfer (0.01 USDC, nonexistent recipient account/vault, ephemeral Stark key).
+  match invoke_signer(
+    "transfer",
+    &serde_json::json!({
+      "amount": "0.01",
+      "to_account": 999_999_999,
+      "to_vault": 999_999_999
+    }),
+    true,
+  ) {
+    Ok(payload) => {
+      match DefaultJsonCodec::default().decode_slice::<TransferRequest>(payload.as_bytes()) {
+        Ok(req) => {
+          expect_refused_op(
+            client,
+            "CreateTransfer (0.01 USDC, nonexistent target, ephemeral key)",
+            &CreateTransfer::new(req),
+            &[
+              ErrorCode::TRANSFER_RECIPIENT_NOT_FOUND,
+              ErrorCode::TRANSFER_INVALID,
+              ErrorCode::INVALID_ACCOUNT,
+              ErrorCode::INVALID_STARKEX_SIGNATURE,
+              ErrorCode::INVALID_STARKEX_PUBLIC_KEY,
+              ErrorCode::BAD_REQUEST,
+              ErrorCode::NOT_FOUND,
+            ],
+            failures,
+          );
+        }
+        Err(err) => failures.push(format!("CreateTransfer decode signed payload: {err}")),
+      }
+    }
+    Err(err) => failures.push(format!("CreateTransfer signer: {err}")),
+  }
+  let _ = client.execute(&GetAccountInfo);
+  pace();
+
+  // 3. CreateWithdrawal (0.01 USDC, short expiration < 14d, burn recipient 0x1, ephemeral key).
+  match invoke_signer(
+    "withdrawal",
+    &serde_json::json!({
+      "amount": "0.01",
+      "expiration_offset_secs": 60,
+      "recipient": "0x1"
+    }),
+    true,
+  ) {
+    Ok(payload) => {
+      match DefaultJsonCodec::default().decode_slice::<WithdrawalRequest>(payload.as_bytes()) {
+        Ok(req) => {
+          expect_refused_op(
+            client,
+            "CreateWithdrawal (0.01 USDC, short expiry, burn recipient, ephemeral key)",
+            &CreateWithdrawal::new(req),
+            &[
+              ErrorCode::WITHDRAWAL_EXPIRATION_TOO_SHORT,
+              ErrorCode::WITHDRAWAL_INVALID,
+              ErrorCode::INVALID_STARKEX_SIGNATURE,
+              ErrorCode::INVALID_STARKEX_PUBLIC_KEY,
+              ErrorCode::INVALID_PARAMETER,
+              ErrorCode::BAD_REQUEST,
+            ],
+            failures,
+          );
+        }
+        Err(err) => failures.push(format!("CreateWithdrawal decode signed payload: {err}")),
+      }
+    }
+    Err(err) => failures.push(format!("CreateWithdrawal signer: {err}")),
+  }
+  let _ = client.execute(&GetAccountInfo);
+  pace();
+
+  // 4. CommitBridgeQuote (nonexistent nil UUID).
+  expect_refused_op(
+    client,
+    "CommitBridgeQuote (nonexistent nil UUID)",
+    &CommitBridgeQuote::new("00000000-0000-0000-0000-000000000000"),
+    &[
+      ErrorCode::BRIDGE_QUOTE_EXPIRED,
+      ErrorCode::NOT_FOUND,
+      ErrorCode::INVALID_PARAMETER,
+      ErrorCode::BRIDGE_DISABLED,
+      ErrorCode::BAD_REQUEST,
+    ],
+    failures,
   );
+  let _ = client.execute(&GetAccountInfo);
+  pace();
+}
+
+#[test]
+#[ignore = "exercises all do-and-undo and refused-on-purpose Extended Testnet operations live"]
+fn tier2_testnet_do_and_undo_and_refused_strict_serde() {
+  let api_key = testnet_api_key();
+  let client = http_client(Network::Testnet).with_api_key(api_key);
+  let mut failures: Vec<String> = Vec::new();
+
+  let markets = client
+    .execute(&GetMarkets::new())
+    .expect("GetMarkets")
+    .into_body();
+  pace();
+  let target_market = pick_non_rfq_active_perp(markets.data().as_slice())
+    .expect("expected at least one active non-RFQ perpetual market on Extended Testnet");
+
+  run_do_and_undo_account_and_settings(&client, target_market, &mut failures);
+  run_do_and_undo_orders(&client, target_market.name(), &mut failures);
+  run_refused_ops(&client, target_market.name(), &mut failures);
+
+  assert!(
+    failures.is_empty(),
+    "tier2_testnet_do_and_undo_and_refused_strict_serde: {} failure(s):\n- {}",
+    failures.len(),
+    failures.join("\n- ")
+  );
+
+  eprintln!(
+    "tier2_testnet_do_and_undo_and_refused_strict_serde: OK (market={})",
+    target_market.name().as_str()
+  );
+}
+
+fn round_to_tick(value: Decimal, tick: Decimal, round_up: bool) -> Decimal {
+  if tick.is_zero() {
+    return value;
+  }
+  let Some(ratio) = value.checked_div(tick) else {
+    return value;
+  };
+  let truncated = ratio
+    .to_string()
+    .split('.')
+    .next()
+    .and_then(|s| s.parse::<i64>().ok())
+    .unwrap_or(1);
+  let whole = Decimal::from(truncated);
+  let ticks = if round_up && ratio > whole {
+    whole + Decimal::ONE
+  } else {
+    whole
+  };
+  ticks.checked_mul(tick).unwrap_or(value)
+}
+
+fn run_pay_a_little_ioc_roundtrip(client: &UreqHttpClient) -> Result<(), String> {
+  let markets = client
+    .execute(&GetMarkets::new())
+    .map_err(|err| format!("GetMarkets: {}", format_http_error(&err)))?
+    .into_body();
+  pace();
+
+  // Scan active non-RFQ perpetuals for the narrowest two-sided orderbook within $25 notional.
+  let mut best: Option<(Decimal, Market, Decimal, Decimal)> = None;
+  let max_notional = Decimal::from(25u32);
+  let max_spread_cost = Decimal::from_str_exact("0.50").expect("valid decimal");
+
+  for m in markets.data().iter() {
+    if !m.active() || !m.is_perpetual() || m.is_rfq() {
+      continue;
+    }
+    let stats = m.market_stats();
+    let bid = stats.bid_price();
+    let ask = stats.ask_price();
+    let mark = stats.mark_price();
+    if !bid.is_positive() || !ask.is_positive() || ask < bid || !mark.is_positive() {
+      continue;
+    }
+    let min_qty = m.trading_config().min_order_size();
+    let Some(notional) = min_qty.checked_mul(ask) else {
+      continue;
+    };
+    if notional > max_notional {
+      continue;
+    }
+    let spread = ask - bid;
+    let Some(est_spread_cost) = spread.checked_mul(min_qty) else {
+      continue;
+    };
+    if est_spread_cost > max_spread_cost {
+      continue;
+    }
+    let Some(rel_spread) = spread.checked_div(mark) else {
+      continue;
+    };
+    let book = match client.execute(&GetOrderBook::new(m.name().clone())) {
+      Ok(resp) => {
+        pace();
+        resp.into_body()
+      }
+      Err(_) => {
+        pace();
+        continue;
+      }
+    };
+    let (Some(top_bid), Some(top_ask)) = (book.best_bid(), book.best_ask()) else {
+      continue;
+    };
+    if top_bid.qty() < min_qty || top_ask.qty() < min_qty {
+      continue;
+    }
+    if best
+      .as_ref()
+      .is_none_or(|(b_spread, _, _, _)| rel_spread < *b_spread)
+    {
+      best = Some((rel_spread, m.clone(), top_bid.price(), top_ask.price()));
+    }
+  }
+
+  let (target_market, buy_px, sell_px, has_liquidity) = if let Some((_, m, bid, ask)) = best {
+    let tick = m.trading_config().min_price_change();
+    let cap = m.trading_config().limit_price_cap();
+    let floor = m.trading_config().limit_price_floor();
+    let slip = Decimal::from_str_exact("0.005").expect("valid decimal");
+    let buy_bump = slip.min(cap);
+    let sell_drop = slip.min(floor);
+    let b_px = round_to_tick(
+      ask.checked_mul(Decimal::ONE + buy_bump).unwrap_or(ask),
+      tick,
+      true,
+    );
+    let s_px = round_to_tick(
+      bid.checked_mul(Decimal::ONE - sell_drop).unwrap_or(bid),
+      tick,
+      false,
+    );
+    (m, b_px, s_px, true)
+  } else {
+    let fallback = pick_non_rfq_active_perp(markets.data().as_slice())
+      .ok_or_else(|| String::from("no active non-RFQ perpetual market available"))?
+      .clone();
+    let tick = fallback.trading_config().min_price_change();
+    let mark = fallback.market_stats().mark_price();
+    let px = round_to_tick(mark, tick, false);
+    println!(
+      "::warning::No active non-RFQ Extended Testnet perp market currently has a two-sided orderbook; submitting smallest-size IOC wire probe on {} (expected zero fill).",
+      fallback.name().as_str()
+    );
+    (fallback, px, px, false)
+  };
+
+  let min_qty = target_market.trading_config().min_order_size();
+  let buy_payload = invoke_signer(
+    "ioc_order",
+    &serde_json::json!({
+      "market": target_market.name().as_str(),
+      "side": "BUY",
+      "post_only": false,
+      "time_in_force": "IOC",
+      "reduce_only": false,
+      "expire_secs": 120,
+      "qty": min_qty.to_string(),
+      "price": buy_px.to_string()
+    }),
+    false,
+  )?;
+  let buy_order: NewOrderRequest = DefaultJsonCodec::default()
+    .decode_slice(buy_payload.as_bytes())
+    .map_err(|err| format!("decode IOC BUY NewOrderRequest: {err}"))?;
+  let placed_buy = client
+    .execute(&PlaceOrder::new(buy_order))
+    .map_err(|err| format!("PlaceOrder (IOC BUY): {}", format_http_error(&err)))?
+    .into_body();
+  pace();
+
+  thread::sleep(Duration::from_millis(800));
+  let order_state = client
+    .execute(&GetOrderById::new(placed_buy.id()))
+    .map_err(|err| format!("GetOrderById (IOC BUY): {}", format_http_error(&err)))?
+    .into_body();
+  pace();
+
+  let positions = client
+    .execute(
+      &GetPositions::new().with_markets(ThinVec::from_slice(core::slice::from_ref(
+        target_market.name(),
+      ))),
+    )
+    .map_err(|err| format!("GetPositions (after IOC BUY): {}", format_http_error(&err)))?
+    .into_body();
+  pace();
+
+  let open_pos = positions.iter().find(|p| !p.size().is_zero());
+  if let Some(pos) = open_pos {
+    let close_side = match pos.side() {
+      PositionSide::Long => "SELL",
+      PositionSide::Short => "BUY",
+    };
+    let close_payload = invoke_signer(
+      "ioc_order",
+      &serde_json::json!({
+        "market": target_market.name().as_str(),
+        "side": close_side,
+        "post_only": false,
+        "time_in_force": "IOC",
+        "reduce_only": true,
+        "expire_secs": 120,
+        "qty": pos.size().abs().to_string(),
+        "price": sell_px.to_string()
+      }),
+      false,
+    )?;
+    let close_order: NewOrderRequest = DefaultJsonCodec::default()
+      .decode_slice(close_payload.as_bytes())
+      .map_err(|err| format!("decode reduce-only IOC close: {err}"))?;
+    let _ = client
+      .execute(&PlaceOrder::new(close_order))
+      .map_err(|err| {
+        format!(
+          "PlaceOrder (reduce-only IOC close): {}",
+          format_http_error(&err)
+        )
+      })?;
+    pace();
+
+    thread::sleep(Duration::from_millis(800));
+    let after = client
+      .execute(
+        &GetPositions::new().with_markets(ThinVec::from_slice(core::slice::from_ref(
+          target_market.name(),
+        ))),
+      )
+      .map_err(|err| format!("GetPositions (after close): {}", format_http_error(&err)))?
+      .into_body();
+    pace();
+    if after.iter().any(|p| !p.size().is_zero()) {
+      return Err(format!(
+        "position on {} remained open after reduce-only IOC close",
+        target_market.name().as_str()
+      ));
+    }
+    eprintln!(
+      "tier2_testnet_pay_a_little_strict_serde: OK (filled & closed flat on {}, status={})",
+      target_market.name().as_str(),
+      order_state.status().as_str()
+    );
+  } else if has_liquidity {
+    return Err(format!(
+      "expected IOC BUY on liquid market {} to open a position, but order status was {} and position remained flat",
+      target_market.name().as_str(),
+      order_state.status().as_str()
+    ));
+  } else {
+    if !matches!(
+      order_state.status(),
+      OrderStatus::Expired | OrderStatus::Cancelled | OrderStatus::Rejected
+    ) {
+      return Err(format!(
+        "unexpected IOC probe status {} on empty book {}",
+        order_state.status().as_str(),
+        target_market.name().as_str()
+      ));
+    }
+    eprintln!(
+      "tier2_testnet_pay_a_little_strict_serde: OK (empty-book IOC probe settled as {} on {})",
+      order_state.status().as_str(),
+      target_market.name().as_str()
+    );
+  }
+
+  Ok(())
+}
+
+#[test]
+#[ignore = "executes balance-gated (>= 100 USDC) smallest-size IOC open and reduce-only close round-trip"]
+fn tier2_testnet_pay_a_little_strict_serde() {
+  let api_key = testnet_api_key();
+  let client = http_client(Network::Testnet).with_api_key(api_key);
+  run_pay_a_little_ioc_roundtrip(&client).expect("tier2_testnet_pay_a_little_strict_serde");
 }

@@ -157,6 +157,18 @@ pub struct BuilderDashboard {
   /// Cumulative all-time stats per builder.
   #[view(get(const = false))]
   total: ThinVec<BuilderTotalStats>,
+  /// Rolling 24-hour stats per builder.
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  day: ThinVec<BuilderTotalStats>,
+  /// Rolling 7-day stats per builder.
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  week: ThinVec<BuilderTotalStats>,
+  /// Rolling 30-day stats per builder.
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  month: ThinVec<BuilderTotalStats>,
   /// Daily breakdown stats (`YYYY-MM-DD`) per builder.
   #[view(get(const = false))]
   daily: ThinVec<BuilderDailyStats>,

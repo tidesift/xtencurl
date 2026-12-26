@@ -1179,18 +1179,24 @@ fn all_private_account_order_transfer_and_builder_http_operations() {
     Empty
   );
 
-  // Builder operations.
+  // Builder operations (`GetBuilderDashboard` is public; `GetBuilderTrades` requires auth).
   assert_eq!(
     GetBuilderDashboard
-      .encode_request_for(&ep, Some(&key))
+      .encode_request_for(&ep, None)
       .unwrap()
       .path_and_query(),
     "/api/v1/info/builder/dashboard"
   );
   let bd = GetBuilderDashboard
-    .decode_response(200, br#"{"status":"OK","data":{"total":[],"daily":[]}}"#)
+    .decode_response(
+      200,
+      br#"{"status":"OK","data":{"total":[],"day":[],"week":[],"month":[],"daily":[]}}"#,
+    )
     .unwrap();
   assert!(bd.total().is_empty());
+  assert!(bd.day().is_empty());
+  assert!(bd.week().is_empty());
+  assert!(bd.month().is_empty());
 
   let bt = GetBuilderTrades::new()
     .decode_response(
@@ -1280,8 +1286,8 @@ fn ws_v1_v2_sessions_decoders_and_l2_book_exhaustive() {
     r#"{"type":"TRADES","data":{"i":1,"m":"BTC-USD","S":"BUY","tT":"TRADE","T":10,"p":"90000","q":"0.1"},"ts":12,"seq":2,"subscription":"trades.BTC-USD"}"#,
     r#"{"type":"TRADES","data":[{"i":2,"m":"BTC-USD","S":"SELL","tT":"TRADE","T":11,"p":"90001","q":"0.2"}],"ts":13,"seq":3,"subscription":"trades.BTC-USD"}"#,
     r#"{"type":"FUNDING_RATES","data":[{"m":"BTC-USD","f":"0.0001","T":10}],"ts":14,"seq":4,"subscription":"funding-rates.BTC-USD"}"#,
-    r#"{"type":"PRICES.MARK","data":{"m":"BTC-USD","p":"90000","ts":10},"ts":15,"seq":5,"subscription":"prices.mark.BTC-USD"}"#,
-    r#"{"type":"PRICES.INDEX","data":{"m":"BTC-USD","p":"90001","ts":10},"ts":16,"seq":6,"subscription":"prices.index.BTC-USD"}"#,
+    r#"{"type":"PRICES.MP","data":{"m":"BTC-USD","p":"90000","ts":10},"ts":15,"seq":5,"subscription":"prices.mark.BTC-USD"}"#,
+    r#"{"type":"PRICES.IP","data":{"m":"BTC-USD","p":"90001","ts":10},"ts":16,"seq":6,"subscription":"prices.index.BTC-USD"}"#,
     r#"{"type":"CANDLES","data":{"o":"90","l":"89","h":"91","c":"90.5","T":10},"ts":17,"seq":7,"subscription":"candles.mark.BTC-USD.PT1M"}"#,
     r#"{"type":"CANDLES","data":[{"o":"90","l":"89","h":"91","c":"90.5","T":10}],"ts":18,"seq":8,"subscription":"candles.mark.BTC-USD.PT1M"}"#,
     r#"{"type":"ACCOUNT.ORDER","data":{"orders":[]},"isSnapshot":true,"ts":19,"seq":9,"subscription":"account.1"}"#,

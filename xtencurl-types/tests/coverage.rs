@@ -510,8 +510,8 @@ fn open_enums_exhaustive_variants_and_serde() {
       ("ORDERBOOKS.DELTA", WsV2EventType::OrderbooksDelta),
       ("TRADES", WsV2EventType::Trades),
       ("FUNDING_RATES", WsV2EventType::FundingRates),
-      ("PRICES.MARK", WsV2EventType::PricesMark),
-      ("PRICES.INDEX", WsV2EventType::PricesIndex),
+      ("PRICES.MP", WsV2EventType::PricesMark),
+      ("PRICES.IP", WsV2EventType::PricesIndex),
       ("CANDLES", WsV2EventType::Candles),
       ("ACCOUNT.POSITION", WsV2EventType::AccountPosition),
       ("ACCOUNT.ORDER", WsV2EventType::AccountOrder),
@@ -522,6 +522,14 @@ fn open_enums_exhaustive_variants_and_serde() {
       ("ACCOUNT.WITHDRAWAL", WsV2EventType::AccountWithdrawal),
     ],
     "FUTURE.V2",
+  );
+  assert_eq!(
+    serde_json::from_str::<WsV2EventType>("\"PRICES.MARK\"").unwrap(),
+    WsV2EventType::PricesMark
+  );
+  assert_eq!(
+    serde_json::from_str::<WsV2EventType>("\"PRICES.INDEX\"").unwrap(),
+    WsV2EventType::PricesIndex
   );
 }
 

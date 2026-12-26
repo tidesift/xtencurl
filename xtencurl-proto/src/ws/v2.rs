@@ -127,9 +127,9 @@ pub enum WsV2PushMessage {
   Trades(WsV2PushEnvelope<ThinVec<PublicTrade>>),
   /// Perpetual funding rate update(s) (`"FUNDING_RATES"`).
   FundingRates(WsV2PushEnvelope<ThinVec<FundingRatePoint>>),
-  /// Mark price update (`"PRICES.MARK"`).
+  /// Mark price update (`"PRICES.MP"`, accepting legacy `"PRICES.MARK"`).
   MarkPrice(WsV2PushEnvelope<WsPriceData>),
-  /// Index price update (`"PRICES.INDEX"`).
+  /// Index price update (`"PRICES.IP"`, accepting legacy `"PRICES.INDEX"`).
   IndexPrice(WsV2PushEnvelope<WsPriceData>),
   /// Candlestick bar update(s) (`"CANDLES"`).
   Candles(WsV2PushEnvelope<ThinVec<Candle>>),

@@ -25,8 +25,8 @@ use crate::{
   network::HttpMethod,
 };
 
-/// `GET /api/v1/info/builder/dashboard` — aggregated cumulative and daily (`YYYY-MM-DD`) Builder
-/// Program statistics (requires `X-Api-Key`).
+/// `GET /api/v1/info/builder/dashboard` — public aggregated all-time, rolling (`day`, `week`,
+/// `month`), and daily (`YYYY-MM-DD`) Builder Program statistics (no `X-Api-Key` required).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, View)]
 #[view(view = copy)]
 pub struct GetBuilderDashboard;
@@ -34,7 +34,6 @@ pub struct GetBuilderDashboard;
 impl HttpOperation for GetBuilderDashboard {
   type Response = BuilderDashboard;
   const METHOD: HttpMethod = HttpMethod::Get;
-  const REQUIRES_AUTH: bool = true;
 
   #[cfg(feature = "serde")]
   fn encode_request_with<C: JsonCodec>(&self, _codec: &C) -> Result<EncodedRequest, EncodeError> {

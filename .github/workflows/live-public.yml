@@ -70,21 +70,21 @@ jobs:
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
 
-      - name: Tier 0 — public REST strict-serde wire checks (${{ matrix.network }})
+      - name: Tier 0 — public REST strict-serde wire checks (sync & async, ${{ matrix.network }})
         env:
           XTENCURL_LIVE_ENV: ${{ matrix.network }}
         run: |
-          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier0_public_rest_strict_serde -- --ignored --test-threads=1 --nocapture
+          cargo test -p xtencurl --features ureq,reqwest,tungstenite,tokio-tungstenite,strict-serde --test live_wire tier0_public_rest_strict_serde -- --ignored --test-threads=1 --nocapture
 
-      - name: Tier 0 — public WS v1 strict-serde wire checks (${{ matrix.network }})
+      - name: Tier 0 — public WS v1 strict-serde wire checks (sync & async, ${{ matrix.network }})
         env:
           XTENCURL_LIVE_ENV: ${{ matrix.network }}
         run: |
-          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier0_public_ws_v1_strict_serde -- --ignored --test-threads=1 --nocapture
+          cargo test -p xtencurl --features ureq,reqwest,tungstenite,tokio-tungstenite,strict-serde --test live_wire tier0_public_ws_v1_strict_serde -- --ignored --test-threads=1 --nocapture
 
-      - name: Tier 0 — public WS v2 RPC strict-serde wire checks (${{ matrix.network }})
+      - name: Tier 0 — public WS v2 RPC strict-serde wire checks (sync & async, ${{ matrix.network }})
         if: matrix.run_ws_v2 == 'true'
         env:
           XTENCURL_LIVE_ENV: ${{ matrix.network }}
         run: |
-          cargo test -p xtencurl --features ureq,tungstenite,strict-serde --test live_wire tier0_public_ws_v2_strict_serde -- --ignored --test-threads=1 --nocapture
+          cargo test -p xtencurl --features ureq,reqwest,tungstenite,tokio-tungstenite,strict-serde --test live_wire tier0_public_ws_v2_strict_serde -- --ignored --test-threads=1 --nocapture

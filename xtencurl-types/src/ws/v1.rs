@@ -246,7 +246,7 @@ pub struct WsOrderBookData {
 }
 
 /// Mark or index price payload (`{m, p, ts}`) delivered on WS v1 `/prices/{mark,index}` and
-/// WS v2 `PRICES.MARK` / `PRICES.INDEX`.
+/// WS v2 `PRICES.MP` / `PRICES.IP`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]

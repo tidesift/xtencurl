@@ -237,7 +237,21 @@ const _: () = {
     where
       D: Deserializer<'de>,
     {
-      rust_decimal::serde::str::deserialize(deserializer).map(Self)
+      struct DecimalVisitor;
+
+      impl serde::de::Visitor<'_> for DecimalVisitor {
+        type Value = Decimal;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+          formatter.write_str("an exact decimal string")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+          Decimal::from_str_exact(value).map_err(E::custom)
+        }
+      }
+
+      deserializer.deserialize_str(DecimalVisitor)
     }
   }
 };

@@ -322,7 +322,6 @@ pub struct Market {
   )]
   tradable_from: Option<TimestampMs>,
   /// Whether orders for this market MUST route to `POST /api/v1/user/order/rfq` instead of `/user/order`.
-  #[cfg_attr(feature = "serde", serde(default))]
   is_rfq: bool,
   /// Trading schedule classification (`CONTINUOUS`, `WEEKDAYS`, `NO_OVERNIGHT`, `REGULAR`).
   #[cfg_attr(

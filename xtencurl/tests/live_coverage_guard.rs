@@ -1,8 +1,9 @@
 //! Offline regression guard verifying every concrete `HttpOperation` in `xtencurl-proto` is
-//! classified into exactly one of three disjoint buckets — called live without an account
-//! (`LIVE_PUBLIC_READ_OPS`), requires an account (`ACCOUNT_REQUIRED_OPS`), or explicitly excluded
-//! with a non-empty reason (`EXCLUDED_OPS`) — and that Tier 0 tests in `tests/live_wire.rs`
-//! exercise every public read and never call account-requiring or excluded operations.
+//! classified into an exhaustive disjoint 4-way partition — **Read** (`PUBLIC_READ_OPS` +
+//! `PRIVATE_READ_OPS`), **Do and undo** (`DO_AND_UNDO_OPS`), **Pay a little** (`PAY_A_LITTLE_OPS`),
+//! and **Refused on purpose** (`REFUSED_ON_PURPOSE_OPS`), with an empty `LEFT_OUT_OPS` list — and
+//! that each live test tier in `tests/live_wire.rs` exercises its assigned operations without
+//! crossing tier boundaries.
 
 #![cfg(all(feature = "std", not(miri)))]
 
@@ -12,10 +13,9 @@ use std::{
   path::{Path, PathBuf},
 };
 
-/// Unauthenticated public read operations exercised in `tests/live_wire.rs`
-/// (`tier0_public_rest_strict_serde`, `tier0_public_rest_strict_serde_async`, and
+/// Unauthenticated public read operations exercised in `tests/live_wire.rs` (`tier0_*` and
 /// `pick_active_perp_market`) without any account credentials or signing keys.
-const LIVE_PUBLIC_READ_OPS: &[&str] = &[
+const PUBLIC_READ_OPS: &[&str] = &[
   "GetAssetPrice",
   "GetAssets",
   "GetBuilderDashboard",
@@ -36,9 +36,9 @@ const LIVE_PUBLIC_READ_OPS: &[&str] = &[
   "GetVaultSummary",
 ];
 
-/// Authenticated read operations requiring an account `X-Api-Key` header (all return HTTP 401
-/// with an empty body without credentials on both Mainnet and Testnet).
-const ACCOUNT_REQUIRED_OPS: &[&str] = &[
+/// Authenticated private read operations exercised strictly without mutations in
+/// `tier1_testnet_private_read_strict_serde` (`testnet-live.yml`).
+const PRIVATE_READ_OPS: &[&str] = &[
   "GetAccountInfo",
   "GetAccountTrades",
   "GetAccounts",
@@ -60,64 +60,35 @@ const ACCOUNT_REQUIRED_OPS: &[&str] = &[
   "GetUserFundingHistory",
 ];
 
-/// Mutating operations intentionally excluded from Tier 0 public reads, each with a non-empty
-/// reason.
-const EXCLUDED_OPS: &[(&str, &str)] = &[
-  (
-    "CancelOrderByExternalId",
-    "mutating authenticated DELETE /api/v1/user/order?externalId=...: cancels a live order (exercised only in Tier 2 testnet-live.yml)",
-  ),
-  (
-    "CancelOrderById",
-    "mutating authenticated DELETE /api/v1/user/order/{id}: cancels a live order",
-  ),
-  (
-    "CommitBridgeQuote",
-    "mutating authenticated POST /api/v1/user/bridge/quote?id=...: commits a fast-bridge withdrawal quote",
-  ),
-  (
-    "CreateTransfer",
-    "mutating signed POST /api/v1/user/transfer: transfers collateral between sub-accounts",
-  ),
-  (
-    "CreateWithdrawal",
-    "mutating signed POST /api/v1/user/withdrawal: initiates a Starknet/Arc or bridge withdrawal",
-  ),
-  (
-    "MassCancelOrders",
-    "mutating authenticated POST /api/v1/user/order/massCancel: cancels open orders (exercised only in Tier 1/2 testnet-live.yml)",
-  ),
-  (
-    "PlaceOrder",
-    "mutating signed POST /api/v1/user/order: places a live order (exercised only in Tier 2 testnet-live.yml)",
-  ),
-  (
-    "PlaceRfqOrder",
-    "mutating signed POST /api/v1/user/order/rfq: submits a signed RFQ order",
-  ),
-  (
-    "SetDeadMansSwitch",
-    "mutating authenticated POST /api/v1/user/deadmanswitch: modifies account cancel-on-disconnect timer (exercised only in Tier 1 testnet-live.yml)",
-  ),
-  (
-    "UpdateAccountInfo",
-    "mutating authenticated PATCH /api/v1/user/account/info: modifies account metadata",
-  ),
-  (
-    "UpdateLeverage",
-    "mutating authenticated PATCH /api/v1/user/leverage: changes per-market leverage",
-  ),
+/// Reversible mutating operations exercised and undone immediately (plus restored in `if: always()`
+/// cleanup) in `tier2_testnet_do_and_undo_and_refused_strict_serde`.
+const DO_AND_UNDO_OPS: &[&str] = &[
+  "CancelOrderByExternalId",
+  "CancelOrderById",
+  "MassCancelOrders",
+  "SetDeadMansSwitch",
+  "UpdateAccountInfo",
+  "UpdateLeverage",
 ];
 
-/// Excluded mutating operations that are intentionally exercised inside the dedicated
-/// secret-gated `tier1_*` / `tier2_*` tests in `tests/live_wire.rs` (run only by
-/// `.github/workflows/testnet-live.yml`, never by Tier 0 public checks).
-const TESTNET_LIVE_MUTATION_OPS: &[&str] = &[
-  "CancelOrderByExternalId",
-  "MassCancelOrders",
-  "PlaceOrder",
-  "SetDeadMansSwitch",
+/// Small-cost paying operations exercised in `tier2_testnet_pay_a_little_strict_serde` (gated on
+/// starting balance >= 100 USDC, hard cap <= 1.0 USDC spent, plus resting post-only limit orders
+/// feeding the cancel checks in `tier2_testnet_do_and_undo_and_refused_strict_serde`).
+const PAY_A_LITTLE_OPS: &[&str] = &["PlaceOrder"];
+
+/// Operations that cannot be undone or carry lockout/withdrawal risk, exercised with well-formed
+/// invalid targets (and ephemeral Stark keys / 0.01 USDC refusal amounts) in
+/// `tier2_testnet_do_and_undo_and_refused_strict_serde` and asserted to return their documented
+/// refusal error codes.
+const REFUSED_ON_PURPOSE_OPS: &[&str] = &[
+  "CommitBridgeQuote",
+  "CreateTransfer",
+  "CreateWithdrawal",
+  "PlaceRfqOrder",
 ];
+
+/// Operations explicitly left out of live verification (must remain empty unless approved by name).
+const LEFT_OUT_OPS: &[(&str, &str)] = &[];
 
 #[derive(Debug, PartialEq, Eq)]
 enum Tok {
@@ -428,6 +399,31 @@ fn collect_proto_src_files(dir: &Path, out: &mut Vec<PathBuf>) {
   }
 }
 
+fn insert_disjoint(
+  bucket_name: &'static str,
+  entries: &[&str],
+  seen: &mut BTreeMap<String, &'static str>,
+) -> BTreeSet<String> {
+  let mut bucket = BTreeSet::new();
+  for &op in entries {
+    assert!(
+      bucket.insert(op.to_owned()),
+      "duplicate entry `{op}` in {bucket_name}"
+    );
+    if let Some(prev) = seen.insert(op.to_owned(), bucket_name) {
+      panic!("operation `{op}` listed in multiple buckets ({prev} and {bucket_name})");
+    }
+  }
+  bucket
+}
+
+fn assert_left_out_empty(entries: &[(&str, &str)]) {
+  assert!(
+    entries.is_empty(),
+    "LEFT_OUT_OPS must remain empty unless explicitly approved by name: {entries:?}"
+  );
+}
+
 #[test]
 fn scanner_self_test_handles_generics_comments_strings_and_blanket_impls() {
   let sample = r###"
@@ -496,59 +492,24 @@ fn every_http_operation_is_classified_and_exercised_in_live_wire() {
       );
     }
   }
-  assert!(
-    discovered.len() >= 48,
-    "expected at least 48 HttpOperation impls, discovered {}",
+  assert_eq!(
+    discovered.len(),
+    48,
+    "expected 48 concrete HttpOperation impls in xtencurl-proto, discovered {}",
     discovered.len()
   );
 
-  // 2. Verify all three buckets are duplicate-free, pairwise disjoint, have non-empty exclusion
-  //    reasons, and partition `discovered` exactly (no missing ops, no stale names).
-  let mut live_set = BTreeSet::new();
-  for &op in LIVE_PUBLIC_READ_OPS {
-    assert!(
-      live_set.insert(op.to_owned()),
-      "duplicate entry `{op}` in LIVE_PUBLIC_READ_OPS"
-    );
-  }
+  // 2. Verify all 5 buckets (Read = public + private, Do-and-undo, Pay-a-little, Refused, Left-out)
+  //    are duplicate-free, pairwise disjoint, and partition `discovered` exactly.
+  assert_left_out_empty(LEFT_OUT_OPS);
+  let mut seen: BTreeMap<String, &'static str> = BTreeMap::new();
+  let public_set = insert_disjoint("PUBLIC_READ_OPS", PUBLIC_READ_OPS, &mut seen);
+  let private_set = insert_disjoint("PRIVATE_READ_OPS", PRIVATE_READ_OPS, &mut seen);
+  let do_undo_set = insert_disjoint("DO_AND_UNDO_OPS", DO_AND_UNDO_OPS, &mut seen);
+  let pay_set = insert_disjoint("PAY_A_LITTLE_OPS", PAY_A_LITTLE_OPS, &mut seen);
+  let refused_set = insert_disjoint("REFUSED_ON_PURPOSE_OPS", REFUSED_ON_PURPOSE_OPS, &mut seen);
 
-  let mut account_set = BTreeSet::new();
-  for &op in ACCOUNT_REQUIRED_OPS {
-    assert!(
-      account_set.insert(op.to_owned()),
-      "duplicate entry `{op}` in ACCOUNT_REQUIRED_OPS"
-    );
-    assert!(
-      !live_set.contains(op),
-      "`{op}` listed in both LIVE_PUBLIC_READ_OPS and ACCOUNT_REQUIRED_OPS"
-    );
-  }
-
-  let mut excluded_set = BTreeSet::new();
-  for &(op, reason) in EXCLUDED_OPS {
-    assert!(
-      !reason.trim().is_empty(),
-      "excluded operation `{op}` must carry a non-empty reason"
-    );
-    assert!(
-      excluded_set.insert(op.to_owned()),
-      "duplicate entry `{op}` in EXCLUDED_OPS"
-    );
-    assert!(
-      !live_set.contains(op),
-      "`{op}` listed in both LIVE_PUBLIC_READ_OPS and EXCLUDED_OPS"
-    );
-    assert!(
-      !account_set.contains(op),
-      "`{op}` listed in both ACCOUNT_REQUIRED_OPS and EXCLUDED_OPS"
-    );
-  }
-
-  let mut classified = BTreeSet::new();
-  classified.extend(live_set.iter().cloned());
-  classified.extend(account_set.iter().cloned());
-  classified.extend(excluded_set.iter().cloned());
-
+  let classified: BTreeSet<String> = seen.keys().cloned().collect();
   let missing: Vec<&String> = discovered.difference(&classified).collect();
   let stale: Vec<&String> = classified.difference(&discovered).collect();
   assert!(
@@ -556,60 +517,114 @@ fn every_http_operation_is_classified_and_exercised_in_live_wire() {
     "HttpOperation classification mismatch:\n  missing from lists: {missing:?}\n  stale in lists: {stale:?}"
   );
 
-  // 3. Parse `xtencurl/tests/live_wire.rs` and assert:
-  //    - every LIVE_PUBLIC_READ_OPS entry is referenced inside executable Tier 0 function bodies;
-  //    - no ACCOUNT_REQUIRED_OPS or EXCLUDED_OPS entry is referenced in any Tier 0 function body;
-  //    - excluded operations not delegated to the secret-gated Tier 1/2 suite never appear in
-  //      tests/live_wire.rs at all.
+  // 3. Parse `xtencurl/tests/live_wire.rs` and assert strict tier coverage and isolation.
   let live_wire_path = crate_dir.join("tests").join("live_wire.rs");
   let live_wire_src = fs::read_to_string(&live_wire_path)
     .unwrap_or_else(|err| panic!("failed to read {}: {err}", live_wire_path.display()));
   let fn_bodies = extract_fn_body_idents(&live_wire_src);
 
-  assert!(
-    fn_bodies.contains_key("tier0_public_rest_strict_serde"),
-    "missing expected Tier 0 function `tier0_public_rest_strict_serde` in live_wire.rs"
-  );
+  for required_fn in [
+    "tier0_public_rest_strict_serde",
+    "tier1_testnet_private_read_strict_serde",
+    "tier2_testnet_do_and_undo_and_refused_strict_serde",
+    "tier2_testnet_pay_a_little_strict_serde",
+  ] {
+    assert!(
+      fn_bodies.contains_key(required_fn),
+      "missing expected live test function `{required_fn}` in live_wire.rs"
+    );
+  }
 
   let mut tier0_idents = BTreeSet::new();
+  let mut tier1_idents = BTreeSet::new();
+  let mut tier2_do_refuse_idents = BTreeSet::new();
+  let mut tier2_pay_idents = BTreeSet::new();
+
   for (fn_name, idents) in &fn_bodies {
     if fn_name.starts_with("tier0_") || fn_name == "pick_active_perp_market" {
       tier0_idents.extend(idents.iter().cloned());
     }
-  }
-
-  let missing_in_tier0: Vec<&str> = LIVE_PUBLIC_READ_OPS
-    .iter()
-    .copied()
-    .filter(|&op| !tier0_idents.contains(op))
-    .collect();
-  assert!(
-    missing_in_tier0.is_empty(),
-    "LIVE_PUBLIC_READ_OPS entries not referenced in Tier 0 live_wire.rs bodies: {missing_in_tier0:?}"
-  );
-
-  for &op in ACCOUNT_REQUIRED_OPS {
-    assert!(
-      !tier0_idents.contains(op),
-      "account-requiring operation `{op}` must not be called in Tier 0 tests/live_wire.rs"
-    );
-  }
-
-  let mut all_live_fn_idents = BTreeSet::new();
-  for idents in fn_bodies.values() {
-    all_live_fn_idents.extend(idents.iter().cloned());
-  }
-
-  for &(op, _) in EXCLUDED_OPS {
-    assert!(
-      !tier0_idents.contains(op),
-      "excluded operation `{op}` must not be called in Tier 0 tests/live_wire.rs"
-    );
-    if !TESTNET_LIVE_MUTATION_OPS.contains(&op) {
-      assert!(
-        !all_live_fn_idents.contains(op),
-        "excluded operation `{op}` must not be called in tests/live_wire.rs"
-      );
+    if fn_name == "tier1_testnet_private_read_strict_serde" || fn_name.starts_with("run_tier1_") {
+      tier1_idents.extend(idents.iter().cloned());
+    }
+    if fn_name == "tier2_testnet_do_and_undo_and_refused_strict_serde"
+      || fn_name.starts_with("run_do_and_undo_")
+      || fn_name.starts_with("run_refused_")
+    {
+      tier2_do_refuse_idents.extend(idents.iter().cloned());
+    }
+    if fn_name == "tier2_testnet_pay_a_little_strict_serde"
+      || fn_name.starts_with("run_pay_a_little_")
+    {
+      tier2_pay_idents.extend(idents.iter().cloned());
     }
   }
+
+  let missing_tier0: Vec<&String> = public_set
+    .iter()
+    .filter(|op| !tier0_idents.contains(*op))
+    .collect();
+  assert!(
+    missing_tier0.is_empty(),
+    "PUBLIC_READ_OPS missing from Tier 0 tests: {missing_tier0:?}"
+  );
+
+  for op in private_set
+    .iter()
+    .chain(do_undo_set.iter())
+    .chain(pay_set.iter())
+    .chain(refused_set.iter())
+  {
+    assert!(
+      !tier0_idents.contains(op),
+      "non-public operation `{op}` must not be called in Tier 0"
+    );
+  }
+
+  let missing_tier1: Vec<&String> = private_set
+    .iter()
+    .filter(|op| !tier1_idents.contains(*op))
+    .collect();
+  assert!(
+    missing_tier1.is_empty(),
+    "PRIVATE_READ_OPS missing from Tier 1 test: {missing_tier1:?}"
+  );
+
+  for op in do_undo_set
+    .iter()
+    .chain(pay_set.iter())
+    .chain(refused_set.iter())
+  {
+    assert!(
+      !tier1_idents.contains(op),
+      "mutating or refused operation `{op}` must not be called in read-only Tier 1"
+    );
+  }
+
+  let missing_do_undo: Vec<&String> = do_undo_set
+    .iter()
+    .filter(|op| !tier2_do_refuse_idents.contains(*op))
+    .collect();
+  assert!(
+    missing_do_undo.is_empty(),
+    "DO_AND_UNDO_OPS missing from Tier 2 do-and-undo test: {missing_do_undo:?}"
+  );
+
+  let missing_refused: Vec<&String> = refused_set
+    .iter()
+    .filter(|op| !tier2_do_refuse_idents.contains(*op))
+    .collect();
+  assert!(
+    missing_refused.is_empty(),
+    "REFUSED_ON_PURPOSE_OPS missing from Tier 2 refused test: {missing_refused:?}"
+  );
+
+  let missing_pay: Vec<&String> = pay_set
+    .iter()
+    .filter(|op| !tier2_pay_idents.contains(*op))
+    .collect();
+  assert!(
+    missing_pay.is_empty(),
+    "PAY_A_LITTLE_OPS missing from Tier 2 pay-a-little test: {missing_pay:?}"
+  );
 }

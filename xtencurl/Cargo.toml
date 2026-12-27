@@ -31,6 +31,7 @@ xtencurl-proto.workspace = true
 xtencurl-types.workspace = true
 
 [dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "time", "macros"] }
 
 [lints]

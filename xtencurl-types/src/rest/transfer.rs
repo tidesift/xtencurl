@@ -197,12 +197,49 @@ pub struct WithdrawalRequest {
 /// Response payload returned by `POST /api/v1/user/withdrawal`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct WithdrawalResponse {
   /// Assigned withdrawal identifier.
   id: i64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> Deserialize<'de> for WithdrawalResponse {
+  fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    #[derive(Deserialize)]
+    #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+    struct WithdrawalObject {
+      id: i64,
+    }
+
+    struct WithdrawalVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for WithdrawalVisitor {
+      type Value = WithdrawalResponse;
+
+      fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("a signed withdrawal identifier or an object with an id")
+      }
+
+      fn visit_i64<E: serde::de::Error>(self, id: i64) -> Result<Self::Value, E> {
+        Ok(WithdrawalResponse { id })
+      }
+
+      fn visit_u64<E: serde::de::Error>(self, id: u64) -> Result<Self::Value, E> {
+        i64::try_from(id)
+          .map(|id| WithdrawalResponse { id })
+          .map_err(|_| E::custom("withdrawal identifier exceeds the i64 range"))
+      }
+
+      fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        WithdrawalObject::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+          .map(|value| WithdrawalResponse { id: value.id })
+      }
+    }
+
+    deserializer.deserialize_any(WithdrawalVisitor)
+  }
 }
 
 /// Supported EVM bridge chain entry inside [`BridgeConfig`].

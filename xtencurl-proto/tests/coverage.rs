@@ -54,7 +54,7 @@ use xtencurl_types::{
     order::{MassCancelRequest, NewOrderRequest, StarkSettlement, StarkSignature},
     transfer::{
       StarkTransferSettlement, StarkWithdrawalExpiration, StarkWithdrawalSettlement,
-      TransferRequest, WithdrawalRequest,
+      TransferRequest, WithdrawalRequest, WithdrawalResponse,
     },
   },
   ws::{
@@ -159,6 +159,23 @@ fn sample_market_stats_json() -> &'static str {
       "longPositions": [{"level": 1, "rankingLowerBound": "0.2"}]
     }
   }"#
+}
+
+fn sample_market_json(stats: &str, is_rfq: Option<bool>) -> String {
+  let rfq = match is_rfq {
+    Some(true) => r#","isRfq":true"#,
+    Some(false) => r#","isRfq":false"#,
+    None => "",
+  };
+  format!(
+    r#"{{
+      "name":"BTC-USD","assetName":"BTC","assetPrecision":4,"collateralAssetName":"USD",
+      "collateralAssetPrecision":6,"active":true,"status":"ACTIVE","type":"PERPETUAL"{rfq},
+      "marketStats":{stats},
+      "tradingConfig":{{"minOrderSize":"0.001","minOrderSizeChange":"0.001","minPriceChange":"0.1","maxMarketOrderValue":"1000","maxLimitOrderValue":"1000","maxPositionValue":"1000","maxLeverage":"10","maxNumOrders":"100","limitPriceCap":"0.05","limitPriceFloor":"0.05","riskFactorConfig":[]}},
+      "l2Config":{{"type":"STARKX","collateralId":"0x1","collateralResolution":1000000,"syntheticId":"0x2","syntheticResolution":10000}}
+    }}"#
+  )
 }
 
 fn sample_order_json() -> &'static str {
@@ -550,15 +567,8 @@ fn all_public_info_http_operations_encode_and_decode() {
   assert!(req.path_and_query().contains("type=PERPETUAL"));
   assert!(req.path_and_query().contains("category=Crypto"));
   assert!(req.path_and_query().contains("status=ACTIVE"));
-  let market_body = format!(
-    r#"{{"status":"OK","data":[{{
-      "name":"BTC-USD","assetName":"BTC","assetPrecision":4,"collateralAssetName":"USD",
-      "collateralAssetPrecision":6,"active":true,"status":"ACTIVE","type":"PERPETUAL",
-      "marketStats":{stats},
-      "tradingConfig":{{"minOrderSize":"0.001","minOrderSizeChange":"0.001","minPriceChange":"0.1","maxMarketOrderValue":"1000","maxLimitOrderValue":"1000","maxPositionValue":"1000","maxLeverage":"10","maxNumOrders":"100","limitPriceCap":"0.05","limitPriceFloor":"0.05","riskFactorConfig":[]}},
-      "l2Config":{{"type":"STARKX","collateralId":"0x1","collateralResolution":1000000,"syntheticId":"0x2","syntheticResolution":10000}}
-    }}]}}"#
-  );
+  let market = sample_market_json(stats, Some(false));
+  let market_body = format!(r#"{{"status":"OK","data":[{market}]}}"#);
   let mkts = op.decode_response(200, market_body.as_bytes()).unwrap();
   assert_eq!(mkts.data().len(), 1);
   assert!(mkts.data()[0].is_perpetual());
@@ -923,7 +933,13 @@ fn all_private_account_order_transfer_and_builder_http_operations() {
     .with_cursor(Cursor::new(1))
     .with_limit(20);
   let oh_req = oh_op.encode_request_for(&ep, Some(&key)).unwrap();
-  assert!(oh_req.path_and_query().contains("sortBy=UPDATED_AT"));
+  let query = oh_req.path_and_query().split_once('?').unwrap().1;
+  assert!(query.split('&').any(|pair| pair == "sort=UPDATED_AT"));
+  assert!(
+    query
+      .split('&')
+      .all(|pair| pair.split('=').next() != Some("sortBy"))
+  );
   let oh = oh_op
     .decode_response(
       200,
@@ -1628,4 +1644,225 @@ fn ws_v1_v2_sessions_decoders_and_l2_book_exhaustive() {
   assert_eq!(book.bid_len(), 0);
   assert_eq!(book.ask_len(), 0);
   assert_eq!(book.last_seq(), None);
+}
+
+#[test]
+fn market_requires_explicit_rfq_flag() {
+  let op = GetMarkets::new();
+  let stats = sample_market_stats_json();
+  for is_rfq in [false, true] {
+    let market = sample_market_json(stats, Some(is_rfq));
+    let body = format!(r#"{{"status":"OK","data":[{market}]}}"#);
+    let result = op.decode_response(200, body.as_bytes()).unwrap();
+    assert_eq!(result.data().len(), 1);
+    assert!(result.data()[0].is_perpetual());
+    assert_eq!(result.data()[0].is_rfq(), is_rfq);
+  }
+
+  let market = sample_market_json(stats, None);
+  let body = format!(r#"{{"status":"OK","data":[{market}]}}"#);
+  assert!(op.decode_response(200, body.as_bytes()).is_err());
+}
+
+#[test]
+fn withdrawal_response_accepts_exact_integer_id() {
+  let codec = DefaultJsonCodec::default();
+  let object = decode_extended_response::<_, WithdrawalResponse>(
+    &codec,
+    200,
+    br#"{"status":"OK","data":{"id":7}}"#,
+  )
+  .unwrap();
+  assert_eq!(object.id(), 7);
+  assert_eq!(serde_json::to_string(&object).unwrap(), r#"{"id":7}"#);
+
+  let invalid_bodies: &[&[u8]] = &[
+    br#"{"status":"OK"}"#,
+    br#"{"status":"OK","data":null}"#,
+    br#"{"status":"OK","data":7.5}"#,
+    br#"{"status":"OK","data":9223372036854775808}"#,
+  ];
+  for body in invalid_bodies {
+    assert!(decode_extended_response::<_, WithdrawalResponse>(&codec, 200, body).is_err());
+  }
+  assert!(matches!(
+    decode_extended_response::<_, WithdrawalResponse>(
+      &codec,
+      200,
+      br#"{"status":"ERROR","error":{"code":1001,"message":"bad"}}"#
+    ),
+    Err(DecodeError::Envelope(EnvelopeError::Api(_)))
+  ));
+  assert!(matches!(
+    decode_extended_response::<_, WithdrawalResponse>(
+      &codec,
+      400,
+      br#"{"status":"OK","data":1820796462590083072}"#
+    ),
+    Err(DecodeError::HttpStatus(_))
+  ));
+  #[cfg(feature = "strict-serde")]
+  assert!(
+    decode_extended_response::<_, WithdrawalResponse>(
+      &codec,
+      200,
+      br#"{"status":"OK","data":{"id":7,"unexpected":true}}"#
+    )
+    .is_err()
+  );
+
+  for (body, expected) in [
+    (
+      br#"{"status":"OK","data":1820796462590083072}"#.as_slice(),
+      1_820_796_462_590_083_072_i64,
+    ),
+    (
+      br#"{"status":"OK","data":1820796462590083073}"#.as_slice(),
+      1_820_796_462_590_083_073_i64,
+    ),
+  ] {
+    let response = decode_extended_response::<_, WithdrawalResponse>(&codec, 200, body).unwrap();
+    assert_eq!(response.id(), expected);
+  }
+}
+
+#[test]
+fn leverage_update_accepts_documented_acknowledgement() {
+  let op = UpdateLeverage::new(LeverageSetting::new(
+    MarketName::from("BTC-USD"),
+    Decimal::from(10_u32),
+  ));
+  assert_eq!(op.decode_response(204, b"").unwrap(), Empty);
+  let empty_bodies: &[&[u8]] = &[
+    br#"{"status":"OK"}"#,
+    br#"{"status":"OK","data":null}"#,
+    br#"{"status":"OK","data":{}}"#,
+  ];
+  for body in empty_bodies {
+    assert_eq!(op.decode_response(200, body).unwrap(), Empty);
+  }
+  assert!(matches!(
+    op.decode_response(
+      200,
+      br#"{"status":"ERROR","error":{"code":1001,"message":"bad"}}"#
+    ),
+    Err(DecodeError::Envelope(EnvelopeError::Api(_)))
+  ));
+  assert!(matches!(
+    op.decode_response(400, br#"{"status":"OK","data":{}}"#),
+    Err(DecodeError::HttpStatus(_))
+  ));
+
+  #[cfg(feature = "strict-serde")]
+  {
+    assert!(
+      op.decode_response(
+        200,
+        br#"{"status":"OK","data":{"market":"BTC-USD","leverage":"10","unexpected":true}}"#
+      )
+      .is_err()
+    );
+    let cancel = CancelOrderById::new(OrderId::new(7));
+    assert_eq!(
+      cancel
+        .decode_response(200, br#"{"status":"OK","data":{}}"#)
+        .unwrap(),
+      Empty
+    );
+    assert!(
+      cancel
+        .decode_response(200, br#"{"status":"OK","data":{"unexpected":true}}"#)
+        .is_err()
+    );
+  }
+
+  assert_eq!(
+    op.decode_response(
+      200,
+      br#"{"status":"OK","data":{"market":"BTC-USD","leverage":"10"}}"#
+    )
+    .unwrap(),
+    Empty
+  );
+}
+
+#[test]
+fn orders_history_encodes_sort_query() {
+  let history = GetOrdersHistory::new()
+    .with_sort_by(OrderSortBy::UpdatedAt)
+    .with_cursor(Cursor::new(42))
+    .with_limit(1);
+  assert_eq!(
+    history.encode_request().unwrap().path_and_query(),
+    "/api/v1/user/orders/history?sort=UPDATED_AT&cursor=42&limit=1"
+  );
+  assert_eq!(
+    GetOrdersHistory::new()
+      .with_sort_by(OrderSortBy::Id)
+      .with_cursor(Cursor::new(42))
+      .with_limit(1)
+      .encode_request()
+      .unwrap()
+      .path_and_query(),
+    "/api/v1/user/orders/history?sort=ID&cursor=42&limit=1"
+  );
+  assert_eq!(
+    GetOrdersHistory::new()
+      .with_cursor(Cursor::new(42))
+      .with_limit(1)
+      .encode_request()
+      .unwrap()
+      .path_and_query(),
+    "/api/v1/user/orders/history?cursor=42&limit=1"
+  );
+}
+
+#[test]
+fn decimal_deserialization_is_exact() {
+  let scale_28: Decimal = serde_json::from_str(r#""0.0000000000000000000000000001""#).unwrap();
+  assert_eq!(scale_28.scale(), 28);
+  assert_eq!(
+    serde_json::to_string(&scale_28).unwrap(),
+    r#""0.0000000000000000000000000001""#
+  );
+  let trailing_zeros: Decimal = serde_json::from_str(r#""2.3000""#).unwrap();
+  assert_eq!(trailing_zeros.scale(), 4);
+  assert_eq!(
+    serde_json::to_string(&trailing_zeros).unwrap(),
+    r#""2.3000""#
+  );
+  assert!(serde_json::from_str::<Decimal>("2.3").is_err());
+  assert!(serde_json::from_str::<Decimal>(r#""0.00000000000000000000000000001""#).is_err());
+}
+
+#[test]
+fn order_book_rejects_inexact_decimal_delta_before_mutation() {
+  let mut book = L2BookState::new("BTC-USD");
+  let snapshot: WsV1Envelope<WsOrderBookData> = serde_json::from_str(
+    r#"{"type":"SNAPSHOT","data":{"t":"SNAPSHOT","m":"BTC-USD","b":[{"q":"2","p":"100","c":"2"}],"a":[]},"ts":100,"seq":1}"#,
+  )
+  .unwrap();
+  book.apply_ws_v1_envelope(&snapshot).unwrap();
+  assert_eq!(
+    book.best_bid(),
+    Some((Decimal::from(100_u32), Decimal::from(2_u32)))
+  );
+
+  let invalid: Result<WsV1Envelope<WsOrderBookData>, _> = serde_json::from_str(
+    r#"{"type":"DELTA","data":{"t":"DELTA","m":"BTC-USD","b":[{"q":"-1.99999999999999999999999999999","p":"100","c":"0.00000000000000000000000000001"}],"a":[]},"ts":101,"seq":2}"#,
+  );
+  assert!(invalid.is_err());
+  assert_eq!(
+    book.best_bid(),
+    Some((Decimal::from(100_u32), Decimal::from(2_u32)))
+  );
+  assert_eq!(book.last_seq(), Some(1));
+
+  let deletion: WsV1Envelope<WsOrderBookData> = serde_json::from_str(
+    r#"{"type":"DELTA","data":{"t":"DELTA","m":"BTC-USD","b":[{"q":"-2","p":"100","c":"0"}],"a":[]},"ts":102,"seq":2}"#,
+  )
+  .unwrap();
+  book.apply_ws_v1_envelope(&deletion).unwrap();
+  assert_eq!(book.best_bid(), None);
+  assert_eq!(book.last_seq(), Some(2));
 }

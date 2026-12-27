@@ -464,7 +464,7 @@ impl HttpOperation for GetOrdersHistory {
         "externalId",
         self.external_id.as_ref().map(ExternalOrderId::as_str),
       )
-      .push_opt_str("sortBy", self.sort_by.as_ref().map(OrderSortBy::as_str))
+      .push_opt_str("sort", self.sort_by.as_ref().map(OrderSortBy::as_str))
       .push_opt_display("cursor", self.cursor)
       .push_opt_display("limit", self.limit);
     Ok(EncodedRequest::new(
@@ -775,7 +775,14 @@ impl HttpOperation for UpdateLeverage {
     status: u16,
     body: &[u8],
   ) -> Result<Self::Response, DecodeError> {
-    decode_extended_empty(codec, status, body)
+    match decode_extended_empty(codec, status, body) {
+      Err(error @ DecodeError::Json(_)) => {
+        decode_extended_response::<_, LeverageSetting>(codec, status, body)
+          .map(|_| Empty)
+          .or(Err(error))
+      }
+      result => result,
+    }
   }
 }
 

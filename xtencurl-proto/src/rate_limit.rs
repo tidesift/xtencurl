@@ -79,8 +79,10 @@ pub enum RateLimitBucket {
   with(const, attrs(inline))
 )]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[cfg_attr(
+  feature = "serde",
+  serde(rename_all = "camelCase", deny_unknown_fields)
+)]
 pub struct RateLimitConfig {
   /// Maximum weight permitted per rolling window.
   max_weight: u32,

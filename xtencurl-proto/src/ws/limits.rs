@@ -36,8 +36,10 @@ pub const DEFAULT_MAX_SUBSCRIPTIONS: usize = 256;
   get(const, attrs(inline))
 )]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[cfg_attr(
+  feature = "serde",
+  serde(rename_all = "camelCase", deny_unknown_fields)
+)]
 pub struct WsSessionConfig {
   /// Interval in milliseconds between client JSON-RPC `ping` heartbeats on WS v2 (`0` disables).
   client_ping_interval_ms: u64,

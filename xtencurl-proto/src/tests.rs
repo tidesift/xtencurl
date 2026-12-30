@@ -865,4 +865,38 @@ mod serde_tests {
     );
     assert!(!session.is_confirmed("orderbooks.1.BTC-USD"));
   }
+
+  #[test]
+  fn config_structs_reject_unknown_fields() {
+    let ep_ok: crate::EndpointOptions = serde_json::from_str(r#"{"network":"mainnet"}"#).unwrap();
+    assert_eq!(ep_ok, crate::EndpointOptions::default());
+    assert!(
+      serde_json::from_str::<crate::EndpointOptions>(
+        r#"{"network":"mainnet","unknownField":true}"#
+      )
+      .is_err()
+    );
+
+    let rl_ok: crate::RateLimitConfig =
+      serde_json::from_str(r#"{"maxWeight":1000,"windowMs":60000}"#).unwrap();
+    assert_eq!(rl_ok, crate::RateLimitConfig::default());
+    assert!(
+      serde_json::from_str::<crate::RateLimitConfig>(
+        r#"{"maxWeight":1000,"windowMs":60000,"unknownField":true}"#
+      )
+      .is_err()
+    );
+
+    let ws_json = serde_json::to_string(&WsSessionConfig::default()).unwrap();
+    assert_eq!(
+      serde_json::from_str::<WsSessionConfig>(&ws_json).unwrap(),
+      WsSessionConfig::default()
+    );
+    assert!(
+      serde_json::from_str::<WsSessionConfig>(
+        r#"{"clientPingIntervalMs":15000,"clientPingTimeoutMs":10000,"silenceTimeoutMs":35000,"outboundMaxPerMin":120,"maxSubscriptions":256,"unknownField":true}"#
+      )
+      .is_err()
+    );
+  }
 }
